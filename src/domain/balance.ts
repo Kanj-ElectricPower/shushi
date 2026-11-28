@@ -7,7 +7,8 @@ export function txEffect(tx: Tx, accountId: string): number {
   if (tx.beforeStart) return 0;
   switch (tx.kind) {
     case 'expense':
-      return tx.accountId === accountId ? -tx.amount : 0;
+      // 返金はお金が戻る向き
+      return tx.accountId === accountId ? (tx.refundOf ? tx.amount : -tx.amount) : 0;
     case 'income':
     case 'adjustment':
       return tx.accountId === accountId ? tx.amount : 0;

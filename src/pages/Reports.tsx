@@ -42,6 +42,8 @@ const pct = (value: number, total: number) => `${(Math.round((value / total) * 1
 function PieBreakdown({ title, totals, names }: { title: string; totals: Map<string, number>; names: { id: string; name: string }[] }) {
   const ranked = [...totals.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   const total = ranked.reduce((sum, [, v]) => sum + v, 0);
+  // 返金を元の支出と別の月に計上すると、その月だけマイナスになる項目がある(円グラフには描けない)
+  const negatives = [...totals.entries()].filter(([, v]) => v < 0);
   const head = ranked.slice(0, ranked.length > MAX_SLICES ? MAX_SLICES - 1 : MAX_SLICES);
   const tail = ranked.slice(head.length);
   const label = (id: string) => nameOf(names, id || undefined, '未設定');
@@ -69,7 +71,7 @@ function PieBreakdown({ title, totals, names }: { title: string; totals: Map<str
       <h2>{title}</h2>
       <div className="card">
         {slices.length === 0 ? (
-          <span className="muted">記録がありません。</span>
+          negatives.length === 0 && <span className="muted">記録がありません。</span>
         ) : (
           <>
             <div className="pie">
@@ -132,6 +134,11 @@ function PieBreakdown({ title, totals, names }: { title: string; totals: Map<str
               </tbody>
             </table>
           </>
+        )}
+        {negatives.length > 0 && (
+          <p className="sub">
+            返金が支出を上回った項目(グラフに含めない): {negatives.map(([id, v]) => `${label(id)} ${yen(v)}`).join('、')}
+          </p>
         )}
       </div>
     </>

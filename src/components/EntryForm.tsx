@@ -1,7 +1,8 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { deleteTx, newId, saveTx } from '../db/schema';
 import { formatDate, today } from '../domain/dates';
-import { unsettledReimbursables } from '../domain/summary';
+import { bookedDate, refundableAmount, refundsOf, unsettledReimbursables } from '../domain/summary';
 import type { Account, Tx, TxKind } from '../domain/types';
 import { AmountInput } from './AmountInput';
 import { Chips, Field, Select, nameOf, parseAmount, toast, useBusy, useData, yen } from './ui';
@@ -41,7 +42,14 @@ export interface EntryFormProps {
 
 export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   const data = useData();
+  const navigate = useNavigate();
   const base: Partial<Tx> = editing ?? initial ?? {};
+  // 返金の記録なら元の支出
+  const isRefund = !!base.refundOf;
+  const origin = isRefund ? data.transactions.find((t) => t.id === base.refundOf) : undefined;
+  // 編集中の支出に紐付いた返金
+  const refunds = editing && !isRefund ? refundsOf(data.transactions, editing.id) : [];
+  const refundedTotal = refunds.reduce((sum, t) => sum + t.amount, 0);
   const [kind, setKind] = useState<TxKind>(base.kind ?? 'expense');
   const [amount, setAmount] = useState(base.amount !== undefined ? String(base.amount) : '');
   const [date, setDate] = useState(base.date ?? today());
@@ -52,11 +60,14 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   });
   const [selectedTo, setToAccountId] = useState(base.toAccountId);
   const [categoryId, setCategoryId] = useState(base.categoryId);
-  const [tagId, setTagId] = useState(base.tagId ?? (editing ? undefined : data.tags[0]?.id));
+  // 返金は元の支出のタグをそのまま使う(タグなしなら既定のタグも付けない)
+  const [tagId, setTagId] = useState(base.tagId ?? (editing || base.refundOf ? undefined : data.tags[0]?.id));
   const [incomeSourceId, setIncomeSourceId] = useState(base.incomeSourceId);
   const [gross, setGross] = useState(base.gross !== undefined ? String(base.gross) : '');
   const [withholding, setWithholding] = useState(base.withholding !== undefined ? String(base.withholding) : '');
   const [reimbursable, setReimbursable] = useState(base.reimbursable ?? false);
+  const [separateUse, setSeparateUse] = useState(!!base.useDate);
+  const [useDate, setUseDate] = useState(base.useDate ?? '');
   const [memo, setMemo] = useState(base.memo ?? '');
   const [beforeStart, setBeforeStart] = useState(base.beforeStart ?? false);
   const [settledIds, setSettledIds] = useState<string[]>(() =>
@@ -84,6 +95,9 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   const showTax = kind === 'income' && (source?.incomeType === 'salary' || source?.incomeType === 'misc');
   // 記録開始前の収入は給与・雑所得だけ(年収の壁の集計用)。入金先は選ばない
   const isBeforeStart = showTax && beforeStart;
+  // 立替は収支に入らないので計上日は要らない(立替への返金も同じ)
+  const showUseDate = kind === 'expense' && (isRefund ? !origin?.reimbursable : !reimbursable);
+  const hasUseDate = showUseDate && separateUse;
   const settleCandidates = isReimbursement
     ? [...unsettledReimbursables(data.transactions), ...data.transactions.filter((t) => editing && t.settledByTxId === editing.id)].sort(
         (a, b) => a.date.localeCompare(b.date),
@@ -104,8 +118,18 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     if (value === undefined || Number.isNaN(value) || (kind === 'adjustment' ? value === 0 : value <= 0)) {
       return setError(kind === 'adjustment' ? '金額を0以外の整数で入力してください' : '金額を1円以上の整数で入力してください');
     }
-    if (!date) return setError('日付を入力してください');
-    if (!accountId && !isBeforeStart) return setError(kind === 'income' ? '入金先を選んでください' : kind === 'transfer' ? '移動元を選んでください' : '支払元を選んでください');
+    if (isRefund) {
+      if (!origin) return setError('元の支出が見つかりません');
+      const limit = refundableAmount(data.transactions, origin, editing?.id);
+      if (value > limit) return setError(`返金額は元の支出の残り(${yen(limit)})以下にしてください`);
+    }
+    if (refunds.length > 0) {
+      if (kind !== 'expense') return setError('返金の記録があるため、支出以外には変更できません');
+      if (value < refundedTotal) return setError(`返金済みの合計(${yen(refundedTotal)})より少ない金額にはできません`);
+    }
+    if (!date) return setError(isRefund ? '返金日を入力してください' : hasUseDate ? '購入日を入力してください' : '日付を入力してください');
+    if (hasUseDate && !useDate) return setError('計上日(使用日)を入力してください');
+    if (!accountId && !isBeforeStart) return setError(isRefund ? '戻り先を選んでください' : kind === 'income' ? '入金先を選んでください' : kind === 'transfer' ? '移動元を選んでください' : '支払元を選んでください');
     if (kind === 'expense' && !categoryId) return setError('カテゴリを選んでください');
     if (kind === 'income' && !incomeSourceId) return setError('収入源を選んでください');
     if (kind === 'transfer' && (!toAccountId || toAccountId === accountId)) return setError('移動元と異なる移動先を選んでください');
@@ -127,7 +151,10 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     if (kind === 'expense') {
       tx.categoryId = categoryId;
       tx.tagId = tagId;
-      if (reimbursable) {
+      if (hasUseDate && useDate !== date) tx.useDate = useDate;
+      if (isRefund) {
+        tx.refundOf = base.refundOf;
+      } else if (reimbursable) {
         tx.reimbursable = true;
         tx.settledByTxId = editing?.settledByTxId;
       }
@@ -147,10 +174,26 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   };
 
   const remove = async () => {
-    if (!editing || !window.confirm('この記録を削除しますか？')) return;
+    const message = refunds.length > 0 ? `この記録と、紐付いた返金の記録${refunds.length}件を削除しますか？` : 'この記録を削除しますか？';
+    if (!editing || !window.confirm(message)) return;
     await deleteTx(editing.id);
     toast('削除しました');
     onDone();
+  };
+
+  const startRefund = () => {
+    if (!editing) return;
+    const initial: Partial<Tx> = {
+      kind: 'expense',
+      refundOf: editing.id,
+      accountId: editing.accountId,
+      categoryId: editing.categoryId,
+      tagId: editing.tagId,
+      amount: refundableAmount(data.transactions, editing),
+      // 最初は元の支出と同じ月から差し引く
+      useDate: bookedDate(editing),
+    };
+    navigate('/entry', { state: { initial, title: '返金の記録' } });
   };
 
   return (
@@ -160,7 +203,13 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         void run(submit);
       }}
     >
-      {kind === 'adjustment' ? (
+      {isRefund ? (
+        <div className="notice">
+          {origin
+            ? `${formatDate(origin.date)}「${nameOf(data.categories, origin.categoryId)}${origin.memo ? `・${origin.memo}` : ''}」${yen(origin.amount)} の返金です。返金できる残り: ${yen(refundableAmount(data.transactions, origin, editing?.id))}`
+            : '元の支出が見つかりません。'}
+        </div>
+      ) : kind === 'adjustment' ? (
         <div className="notice">残高照合で記録した不明金です。プラスは残高の増加、マイナスは減少を表します。</div>
       ) : (
         <div className="segmented" role="group" aria-label="記録の種類">
@@ -189,7 +238,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         </div>
       )}
 
-      <Field label={kind === 'income' ? (showTax ? '手取り額(入金額)' : '金額(入金額)') : '金額'}>
+      <Field label={isRefund ? '返金額' : kind === 'income' ? (showTax ? '手取り額(入金額)' : '金額(入金額)') : '金額'}>
         <AmountInput
           className="amount"
           value={amount}
@@ -200,7 +249,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         />
       </Field>
 
-      {kind === 'expense' && (
+      {kind === 'expense' && !isRefund && (
         <>
           <Field label="カテゴリ(何に払ったか)">
             <Chips value={categoryId} onChange={setCategoryId} options={data.categories} />
@@ -226,7 +275,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
       )}
 
       <div className={kind === 'transfer' ? 'grid2' : undefined} hidden={isBeforeStart}>
-        <Field label={kind === 'income' ? '入金先' : kind === 'transfer' ? '移動元' : kind === 'adjustment' ? '口座' : '支払元'}>
+        <Field label={isRefund ? '戻り先' : kind === 'income' ? '入金先' : kind === 'transfer' ? '移動元' : kind === 'adjustment' ? '口座' : '支払元'}>
           <Select value={accountId} onChange={setAccountId} options={accountOptions} />
         </Field>
         {kind === 'transfer' && (
@@ -239,11 +288,32 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         <p className="sub">チャージ・ATM引き出し・カードの引き落とし・NISA積立など。収支には計上されません。</p>
       )}
 
-      <Field label="日付">
+      <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : '日付'}>
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
       </Field>
 
-      {kind === 'expense' && (
+      {showUseDate && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={separateUse} onChange={(e) => setSeparateUse(e.target.checked)} />
+            <span>{isRefund ? '返金日とは別の日に計上する' : '使う日が購入日と違う(ホテル・切符など)'}</span>
+          </label>
+          {separateUse && (
+            <>
+              <Field label={isRefund ? '計上日(この日の月の支出から差し引く)' : '計上日(使用日)'}>
+                <input type="date" value={useDate} onChange={(e) => setUseDate(e.target.value)} />
+              </Field>
+              <p className="sub">
+                {isRefund
+                  ? '最初は元の支出の計上日が入っています。口座残高とカードの締め・引落は返金日で数えます。'
+                  : '月の収支と内訳は計上日の月に数えます。口座残高とカードの締め・引落は購入日のままです。'}
+              </p>
+            </>
+          )}
+        </>
+      )}
+
+      {kind === 'expense' && !isRefund && (
         <label className="check">
           <input type="checkbox" checked={reimbursable} onChange={(e) => setReimbursable(e.target.checked)} />
           <span>立替(後日、精算される)</span>
@@ -271,8 +341,32 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         </div>
       )}
 
+      {editing && editing.kind === 'expense' && !isRefund && (
+        <div className="card">
+          <div className="sub">返金(キャンセルなど)</div>
+          {refunds.length === 0 && <p className="muted">返金の記録はありません。</p>}
+          {refunds.map((t) => (
+            <button type="button" className="row" key={t.id} onClick={() => navigate(`/entry/${t.id}`)}>
+              <div className="main">
+                <div className="title">
+                  {formatDate(t.date)} {nameOf(data.accounts, t.accountId)}
+                  {t.memo ? `・${t.memo}` : ''}
+                </div>
+              </div>
+              <div className="num income">{yen(t.amount)}</div>
+            </button>
+          ))}
+          {refunds.length > 0 && <div className="sub">返金後の支出: {yen(editing.amount - refundedTotal)}</div>}
+          {editing.amount > refundedTotal && (
+            <button type="button" className="btn small" onClick={startRefund}>
+              返金を記録
+            </button>
+          )}
+        </div>
+      )}
+
       <Field label="メモ(任意)">
-        <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder={kind === 'expense' ? 'ポイント利用分など' : ''} />
+        <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder={isRefund ? 'キャンセル料を引いた額など' : kind === 'expense' ? 'ポイント利用分など' : ''} />
       </Field>
 
       {error && (

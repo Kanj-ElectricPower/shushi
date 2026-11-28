@@ -16,6 +16,9 @@ export interface MonthSummary {
   bySource: Map<string, number>;
 }
 
+/** 月の収支で数える日。支出に計上日があればその日、なければ記録の日付。 */
+export const bookedDate = (tx: Tx) => (tx.kind === 'expense' && tx.useDate) || tx.date;
+
 const add = (map: Map<string, number>, key: string | undefined, value: number) => {
   const k = key ?? '';
   map.set(k, (map.get(k) ?? 0) + value);
@@ -24,8 +27,12 @@ const add = (map: Map<string, number>, key: string | undefined, value: number) =
 /**
  * 月の収支。振替(カード引落・チャージ・NISA積立)は計上しない。
  * 立替支出と精算入金は除外し、精算した月に差額だけを計上する。
+ * 計上日のある支出は、購入日ではなく計上日の月に数える。返金は支出から差し引く。
  */
 export function monthSummary(txs: Tx[], sources: IncomeSource[], month: string): MonthSummary {
+  // 返金は元の支出のカテゴリ・タグで差し引き、立替への返金は立替と同じく除外する
+  const refunded = new Set(txs.map((t) => t.refundOf).filter(Boolean));
+  const origins = new Map(txs.filter((t) => refunded.has(t.id)).map((t) => [t.id, t]));
   const reimbursementSources = new Set(sources.filter((s) => s.incomeType === 'reimbursement').map((s) => s.id));
   const s: MonthSummary = {
     income: 0,
@@ -38,12 +45,14 @@ export function monthSummary(txs: Tx[], sources: IncomeSource[], month: string):
     bySource: new Map(),
   };
   for (const tx of txs) {
-    if (monthOf(tx.date) !== month || tx.beforeStart) continue;
+    if (monthOf(bookedDate(tx)) !== month || tx.beforeStart) continue;
     if (tx.kind === 'expense') {
-      if (tx.reimbursable) continue;
-      s.expense += tx.amount;
-      add(s.byCategory, tx.categoryId, tx.amount);
-      add(s.byTag, tx.tagId, tx.amount);
+      const origin = tx.refundOf ? origins.get(tx.refundOf) : undefined;
+      if (tx.reimbursable || origin?.reimbursable) continue;
+      const value = tx.refundOf ? -tx.amount : tx.amount;
+      s.expense += value;
+      add(s.byCategory, (origin ?? tx).categoryId, value);
+      add(s.byTag, (origin ?? tx).tagId, value);
     } else if (tx.kind === 'income') {
       if (tx.incomeSourceId && reimbursementSources.has(tx.incomeSourceId)) {
         const advanced = txs
@@ -62,9 +71,16 @@ export function monthSummary(txs: Tx[], sources: IncomeSource[], month: string):
   return s;
 }
 
+/** 支出に紐付いた返金の記録。 */
+export const refundsOf = (txs: Tx[], expenseId: string) => txs.filter((t) => t.refundOf === expenseId);
+
+/** 支出のうち、まだ返金されていない額。 */
+export const refundableAmount = (txs: Tx[], expense: Tx, excludeId?: string) =>
+  expense.amount - refundsOf(txs, expense.id).filter((t) => t.id !== excludeId).reduce((sum, t) => sum + t.amount, 0);
+
 /** 精算待ちの立替支出。 */
 export const unsettledReimbursables = (txs: Tx[]) =>
-  txs.filter((tx) => tx.kind === 'expense' && tx.reimbursable && !tx.settledByTxId);
+  txs.filter((tx) => tx.kind === 'expense' && tx.reimbursable && !tx.refundOf && !tx.settledByTxId);
 
 export interface IncomeRow {
   sourceId: string;

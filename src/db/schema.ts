@@ -96,6 +96,10 @@ export const resetAll = () => replaceAll({ ...seedData(), transactions: [] });
 export async function saveTx(tx: Tx, settledIds?: string[]): Promise<void> {
   await db.transaction('rw', db.transactions, async () => {
     await db.transactions.put(tx);
+    // 返金は元の支出のカテゴリ・タグで差し引くので、元を変えたら合わせる
+    if (tx.kind === 'expense' && !tx.refundOf) {
+      await db.transactions.filter((t) => t.refundOf === tx.id).modify({ categoryId: tx.categoryId, tagId: tx.tagId });
+    }
     if (!settledIds) return;
     const linked = await db.transactions.filter((t) => t.settledByTxId === tx.id).toArray();
     for (const t of linked) {
@@ -105,9 +109,10 @@ export async function saveTx(tx: Tx, settledIds?: string[]): Promise<void> {
   });
 }
 
-/** 記録を削除する。精算の紐付けがあれば未精算に戻す。 */
+/** 記録を削除する。精算の紐付けがあれば未精算に戻す。支出に紐付いた返金も一緒に削除する。 */
 export async function deleteTx(id: string): Promise<void> {
   await db.transaction('rw', db.transactions, async () => {
+    await db.transactions.filter((t) => t.refundOf === id).delete();
     const linked = await db.transactions.filter((t) => t.settledByTxId === id).toArray();
     for (const t of linked) await db.transactions.update(t.id, { settledByTxId: undefined });
     await db.transactions.delete(id);

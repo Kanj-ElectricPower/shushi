@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseBackupJson, toBackupJson, toCsv } from './backup';
 import { accountBalance, cardRecurringId, cardStatements, cardUnpaid, nextCardPayment } from './balance';
 import { isComplete, lastRecurringAmount, occurrences, pendingItems } from './recurring';
-import { annualIncome, monthSummary, taxableYear, unsettledReimbursables } from './summary';
+import { annualIncome, monthSummary, refundableAmount, refundsOf, taxableYear, unsettledReimbursables } from './summary';
 import type { Account, AppData, IncomeSource, Recurring, Tx } from './types';
 
 const bank: Account = { id: 'bank', name: '銀行', type: 'bank', openingBalance: 100000, order: 0 };
@@ -130,6 +130,44 @@ describe('月次収支', () => {
     expect(s.net).toBe(10000 - 1800);
   });
 
+  it('計上日のある支出は計上日の月に数え、残高とカード引落は購入日のまま', () => {
+    const hotel = tx({ date: '2026-11-10', useDate: '2026-12-20', kind: 'expense', amount: 12000, accountId: 'card', categoryId: 'travel', tagId: 'trip' });
+    const lunch = tx({ date: '2026-11-11', useDate: '2026-11-11', kind: 'expense', amount: 800, accountId: 'bank', categoryId: 'food' });
+    const nov = monthSummary([hotel, lunch], sources, '2026-11');
+    const dec = monthSummary([hotel, lunch], sources, '2026-12');
+    expect([nov.expense, dec.expense]).toEqual([800, 12000]);
+    expect(Object.fromEntries(dec.byCategory)).toEqual({ travel: 12000 });
+    expect(Object.fromEntries(dec.byTag)).toEqual({ trip: 12000 });
+    expect(cardUnpaid(card, [hotel])).toBe(12000);
+    expect(cardStatements(card, [hotel], '2026-11-30').find((s) => s.amount > 0)?.paymentDate).toBe('2026-12-10');
+  });
+
+  it('返金は元の支出の計上月から差し引き、カードには返金日の明細で戻す', () => {
+    const hotel = tx({ id: 'hotel', date: '2026-11-10', useDate: '2026-12-20', kind: 'expense', amount: 12000, accountId: 'card', categoryId: 'travel', tagId: 'trip' });
+    // 締め(11/15)を過ぎてからキャンセルし、キャンセル料3,000円を引いて返金
+    const refund = tx({ date: '2026-11-25', useDate: '2026-12-20', refundOf: 'hotel', kind: 'expense', amount: 9000, accountId: 'card', categoryId: 'travel', tagId: 'trip' });
+    const txs = [hotel, refund];
+    const dec = monthSummary(txs, sources, '2026-12');
+    expect([dec.expense, dec.net]).toEqual([3000, -3000]);
+    expect(Object.fromEntries(dec.byCategory)).toEqual({ travel: 3000 });
+    expect(monthSummary(txs, sources, '2026-11').expense).toBe(0);
+    expect(cardUnpaid(card, txs)).toBe(3000);
+    const statements = cardStatements(card, txs, '2026-12-31');
+    expect(statements.find((s) => s.paymentDate === '2026-12-10')?.amount).toBe(12000);
+    expect(statements.find((s) => s.paymentDate === '2027-01-10')?.amount).toBe(-9000);
+    expect(refundsOf(txs, 'hotel')).toEqual([refund]);
+    expect(refundableAmount(txs, hotel)).toBe(3000);
+    expect(refundableAmount(txs, hotel, refund.id)).toBe(12000);
+  });
+
+  it('立替への返金は収支に入れず、口座には戻す', () => {
+    const trip = tx({ id: 'trip1', date: '2026-11-01', kind: 'expense', amount: 5000, accountId: 'bank', categoryId: 'travel', reimbursable: true });
+    const refund = tx({ date: '2026-11-03', refundOf: 'trip1', kind: 'expense', amount: 5000, accountId: 'bank', categoryId: 'travel' });
+    expect(monthSummary([trip, refund], sources, '2026-11').expense).toBe(0);
+    expect(accountBalance(bank, [trip, refund])).toBe(100000);
+    expect(unsettledReimbursables([trip, refund]).map((t) => t.id)).toEqual(['trip1']);
+  });
+
   it('立替と精算は除外し、差額だけ精算月に残す', () => {
     const income = tx({ date: '2026-12-05', kind: 'income', amount: 15000, accountId: 'bank', incomeSourceId: 'trip' });
     const txs = [
@@ -237,7 +275,7 @@ describe('バックアップ', () => {
 
   it('CSVは名称に変換し、カンマと引用符をエスケープする', () => {
     const lines = toCsv(data).split('\r\n');
-    expect(lines[1]).toBe('2026-11-01,支出,1200,銀行,,食費,,,,,,,,"ランチ, ""A""定食"');
+    expect(lines[1]).toBe('2026-11-01,支出,1200,銀行,,食費,,,,,,,,,"ランチ, ""A""定食"');
   });
 });
 

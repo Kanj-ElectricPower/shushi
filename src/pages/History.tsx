@@ -32,7 +32,9 @@ export function History() {
     .filter((tx) => !accountId || tx.accountId === accountId || tx.toAccountId === accountId)
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
   const days = [...new Set(txs.map((tx) => tx.date))];
-  const expenseTotal = txs.filter((tx) => tx.kind === 'expense').reduce((sum, tx) => sum + tx.amount, 0);
+  // 返金は支出から差し引く
+  const expenseTotal = txs.filter((tx) => tx.kind === 'expense').reduce((sum, tx) => sum + (tx.refundOf ? -tx.amount : tx.amount), 0);
+  const refundedIds = new Set(data.transactions.map((tx) => tx.refundOf).filter(Boolean));
   const incomeTotal = txs.filter((tx) => tx.kind === 'income' && !tx.beforeStart).reduce((sum, tx) => sum + tx.amount, 0);
 
   return (
@@ -71,6 +73,9 @@ export function History() {
                       {txTitle(tx, data)}
                       {tx.reimbursable && <span className="badge">{tx.settledByTxId ? '立替・精算済' : '立替'}</span>}
                       {tx.beforeStart && <span className="badge">記録開始前</span>}
+                      {tx.refundOf && <span className="badge">返金</span>}
+                      {refundedIds.has(tx.id) && <span className="badge">返金あり</span>}
+                      {tx.kind === 'expense' && tx.useDate && <span className="badge">{formatDate(tx.useDate)}計上</span>}
                     </div>
                     <div className="sub title">
                       {[
@@ -82,8 +87,8 @@ export function History() {
                         .join('・')}
                     </div>
                   </div>
-                  <div className={`num ${tx.kind === 'expense' ? 'expense' : tx.kind === 'income' ? 'income' : 'muted'}`}>
-                    {tx.kind === 'expense' ? yen(-tx.amount) : tx.kind === 'transfer' ? yen(tx.amount) : signedYen(tx.amount)}
+                  <div className={`num ${tx.refundOf ? 'income' : tx.kind === 'expense' ? 'expense' : tx.kind === 'income' ? 'income' : 'muted'}`}>
+                    {tx.refundOf ? signedYen(tx.amount) : tx.kind === 'expense' ? yen(-tx.amount) : tx.kind === 'transfer' ? yen(tx.amount) : signedYen(tx.amount)}
                   </div>
                 </button>
               ))}
