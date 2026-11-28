@@ -80,7 +80,7 @@ export function History() {
                     <div className="sub title">
                       {[
                         tx.kind === 'expense' ? nameOf(data.tags, tx.tagId, '') : '',
-                        tx.kind === 'transfer' ? '振替' : tx.beforeStart ? '残高・収支に含めない' : nameOf(data.accounts, tx.accountId),
+                        tx.kind === 'transfer' ? '振替' : tx.beforeStart ? (tx.kind === 'expense' ? `${nameOf(data.accounts, tx.accountId)}・残高に含めない` : '残高・収支に含めない') : nameOf(data.accounts, tx.accountId),
                         tx.memo,
                       ]
                         .filter(Boolean)

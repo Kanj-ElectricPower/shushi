@@ -98,6 +98,9 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   // 立替は収支に入らないので計上日は要らない(立替への返金も同じ)
   const showUseDate = kind === 'expense' && (isRefund ? !origin?.reimbursable : !reimbursable);
   const hasUseDate = showUseDate && separateUse;
+  // 記録開始前に払った支出(残高は動かさず、計上日の月の収支にだけ数える)
+  const showExpenseBeforeStart = kind === 'expense' && !isRefund && !reimbursable;
+  const isExpenseBeforeStart = showExpenseBeforeStart && beforeStart;
   const settleCandidates = isReimbursement
     ? [...unsettledReimbursables(data.transactions), ...data.transactions.filter((t) => editing && t.settledByTxId === editing.id)].sort(
         (a, b) => a.date.localeCompare(b.date),
@@ -152,6 +155,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
       tx.categoryId = categoryId;
       tx.tagId = tagId;
       if (hasUseDate && useDate !== date) tx.useDate = useDate;
+      if (isExpenseBeforeStart) tx.beforeStart = true;
       if (isRefund) {
         tx.refundOf = base.refundOf;
       } else if (reimbursable) {
@@ -168,7 +172,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     }
     // 収入なら精算の紐付けを付け直す(立替精算以外に変えたときは外す)
     await saveTx(tx, kind === 'income' ? (isReimbursement ? settledIds : []) : editing?.kind === 'income' ? [] : undefined);
-    if (accountId && !isBeforeStart) rememberAccount(kind, accountId);
+    if (accountId && !isBeforeStart && !isExpenseBeforeStart) rememberAccount(kind, accountId);
     toast(editing ? '変更を保存しました' : '記録しました');
     onDone();
   };
@@ -309,6 +313,20 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
                   : '月の収支と内訳は計上日の月に数えます。口座残高とカードの締め・引落は購入日のままです。'}
               </p>
             </>
+          )}
+        </>
+      )}
+
+      {showExpenseBeforeStart && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={beforeStart} onChange={(e) => setBeforeStart(e.target.checked)} />
+            <span>記録開始前に支払った(残高には反映しない)</span>
+          </label>
+          {beforeStart && (
+            <p className="sub">
+              支払った分はもう開始時点の残高に入っているので、口座残高とカードの引落予定は動かしません。使う日を計上日にすると、その月の支出として数えます。キャンセルしたときは、この記録から「返金を記録」できます。
+            </p>
           )}
         </>
       )}

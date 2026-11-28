@@ -45,7 +45,8 @@ export function monthSummary(txs: Tx[], sources: IncomeSource[], month: string):
     bySource: new Map(),
   };
   for (const tx of txs) {
-    if (monthOf(bookedDate(tx)) !== month || tx.beforeStart) continue;
+    // 記録開始前の収入は年間の所得にだけ数える(支出は計上日の月に数える)
+    if (monthOf(bookedDate(tx)) !== month || (tx.beforeStart && tx.kind !== 'expense')) continue;
     if (tx.kind === 'expense') {
       const origin = tx.refundOf ? origins.get(tx.refundOf) : undefined;
       if (tx.reimbursable || origin?.reimbursable) continue;

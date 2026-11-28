@@ -160,6 +160,18 @@ describe('月次収支', () => {
     expect(refundableAmount(txs, hotel, refund.id)).toBe(12000);
   });
 
+  it('記録開始前に払った支出は残高を動かさず計上月に数え、返金はカードに戻す', () => {
+    const hotel = tx({ id: 'prepaid', date: '2026-10-20', useDate: '2026-12-20', kind: 'expense', amount: 20000, accountId: 'card', categoryId: 'travel', beforeStart: true });
+    expect(accountBalance(card, [hotel])).toBe(0);
+    expect(cardStatements(card, [hotel], '2026-12-31')).toEqual([]);
+    expect(monthSummary([hotel], sources, '2026-12').expense).toBe(20000);
+    expect(monthSummary([hotel], sources, '2026-10').expense).toBe(0);
+    const refund = tx({ date: '2026-11-25', useDate: '2026-12-20', refundOf: 'prepaid', kind: 'expense', amount: 16000, accountId: 'card', categoryId: 'travel' });
+    expect(monthSummary([hotel, refund], sources, '2026-12').expense).toBe(4000);
+    expect(cardUnpaid(card, [hotel, refund])).toBe(-16000);
+    expect(cardStatements(card, [hotel, refund], '2026-12-31').find((s) => s.paymentDate === '2027-01-10')?.amount).toBe(-16000);
+  });
+
   it('立替への返金は収支に入れず、口座には戻す', () => {
     const trip = tx({ id: 'trip1', date: '2026-11-01', kind: 'expense', amount: 5000, accountId: 'bank', categoryId: 'travel', reimbursable: true });
     const refund = tx({ date: '2026-11-03', refundOf: 'trip1', kind: 'expense', amount: 5000, accountId: 'bank', categoryId: 'travel' });
