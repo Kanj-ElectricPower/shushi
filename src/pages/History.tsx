@@ -11,7 +11,8 @@ export function txTitle(tx: Tx, data: AppData): string {
     case 'income':
       return nameOf(data.incomeSources, tx.incomeSourceId, '収入');
     case 'transfer':
-      return `${nameOf(data.accounts, tx.accountId)} → ${nameOf(data.accounts, tx.toAccountId)}`;
+      // 全額ポイントの積立は移動元なし
+      return `${nameOf(data.accounts, tx.accountId, 'ポイント')} → ${nameOf(data.accounts, tx.toAccountId)}`;
     case 'adjustment':
       return '不明金(残高照合)';
   }
@@ -80,7 +81,7 @@ export function History() {
                     <div className="sub title">
                       {[
                         tx.kind === 'expense' ? nameOf(data.tags, tx.tagId, '') : '',
-                        tx.kind === 'transfer' ? '振替' : tx.beforeStart ? (tx.kind === 'expense' ? `${nameOf(data.accounts, tx.accountId)}・残高に含めない` : '残高・収支に含めない') : nameOf(data.accounts, tx.accountId),
+                        tx.kind === 'transfer' ? (tx.points ? `振替・うちポイント${yen(tx.points)}` : '振替') : tx.beforeStart ? (tx.kind === 'expense' ? `${nameOf(data.accounts, tx.accountId)}・残高に含めない` : '残高・収支に含めない') : nameOf(data.accounts, tx.accountId),
                         tx.memo,
                       ]
                         .filter(Boolean)

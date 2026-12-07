@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseBackupJson, toBackupJson, toCsv } from './backup';
-import { accountBalance, cardRecurringId, cardStatements, cardUnpaid, nextCardPayment } from './balance';
+import { accountBalance, cardRecurringId, cardStatements, cardUnpaid, nextCardPayment, pointsInvested } from './balance';
 import { isComplete, lastRecurringAmount, occurrences, pendingItems } from './recurring';
 import { annualIncome, monthSummary, refundableAmount, refundsOf, taxableYear, unsettledReimbursables } from './summary';
 import type { Account, AppData, IncomeSource, Recurring, Tx } from './types';
@@ -47,6 +47,40 @@ describe('口座残高', () => {
     ];
     expect(accountBalance(bank, txs)).toBe(100000 + 30000 - 1200 - 3000 - 100);
     expect(accountBalance(ic, txs)).toBe(2500);
+  });
+});
+
+describe('NISAのポイント積立', () => {
+  it('積立元本には全額、移動元にはポイント分を引いた額だけを反映する', () => {
+    const txs = [
+      tx({ date: '2026-11-05', kind: 'transfer', amount: 10000, points: 1500, accountId: 'bank', toAccountId: 'nisa' }),
+      tx({ date: '2026-11-06', kind: 'transfer', amount: 10000, accountId: 'bank', toAccountId: 'nisa' }),
+    ];
+    expect(accountBalance(nisa, txs)).toBe(20000);
+    expect(accountBalance(bank, txs)).toBe(100000 - 8500 - 10000);
+    expect(pointsInvested(nisa, txs)).toBe(1500);
+    const s = monthSummary(txs, sources, '2026-11');
+    expect([s.income, s.expense, s.net]).toEqual([0, 0, 0]);
+  });
+
+  it('全額ポイントの積立は移動元なしで元本だけ増やす', () => {
+    const txs = [tx({ date: '2026-11-05', kind: 'transfer', amount: 800, points: 800, accountId: '', toAccountId: 'nisa' })];
+    expect(accountBalance(nisa, txs)).toBe(800);
+    expect(accountBalance(bank, txs)).toBe(100000);
+    expect(pointsInvested(nisa, txs)).toBe(800);
+  });
+
+  it('クレカ積立のポイント分はカードの利用額・引落額に入れない', () => {
+    const txs = [tx({ date: '2026-11-01', kind: 'transfer', amount: 30000, points: 1200, accountId: 'card', toAccountId: 'nisa' })];
+    expect(cardUnpaid(card, txs)).toBe(28800);
+    expect(cardStatements(card, txs, '2026-11-15').map((st) => st.amount)).toEqual([28800]);
+    expect(accountBalance(nisa, txs)).toBe(30000);
+  });
+
+  it('全額ポイントの定期予定だけは移動元なしで確定できる', () => {
+    expect(isComplete({ kind: 'transfer', amount: 500, points: 500, toAccountId: 'nisa' })).toBe(true);
+    expect(isComplete({ kind: 'transfer', amount: 500, points: 100, toAccountId: 'nisa' })).toBe(false);
+    expect(isComplete({ kind: 'transfer', amount: 500, points: 100, accountId: 'bank', toAccountId: 'nisa' })).toBe(true);
   });
 });
 
@@ -287,7 +321,7 @@ describe('バックアップ', () => {
 
   it('CSVは名称に変換し、カンマと引用符をエスケープする', () => {
     const lines = toCsv(data).split('\r\n');
-    expect(lines[1]).toBe('2026-11-01,支出,1200,銀行,,食費,,,,,,,,,"ランチ, ""A""定食"');
+    expect(lines[1]).toBe('2026-11-01,支出,1200,,銀行,,食費,,,,,,,,,"ランチ, ""A""定食"');
   });
 });
 

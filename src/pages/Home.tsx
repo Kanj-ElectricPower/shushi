@@ -1,7 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { lastBackupAt, signedYen, toast, useBusy, useData, yen } from '../components/ui';
 import { db, newId, saveTx } from '../db/schema';
-import { accountBalance, cardUnpaid, nextCardPayment } from '../domain/balance';
+import { accountBalance, cardUnpaid, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
 import { isComplete, lastRecurringAmount, pendingItems, type PendingItem } from '../domain/recurring';
 import { monthSummary, unsettledReimbursables } from '../domain/summary';
@@ -37,7 +37,8 @@ export function Home() {
   });
 
   const confirm = async (item: PendingItem) => {
-    await saveTx({ ...(pendingTx(item) as Tx), id: newId(), createdAt: Date.now() });
+    // 全額ポイントの積立は移動元なし
+    await saveTx({ ...(pendingTx(item) as Tx), accountId: item.template.accountId ?? '', id: newId(), createdAt: Date.now() });
     toast(`「${item.name}」を記録しました`);
   };
 
@@ -211,15 +212,18 @@ export function Home() {
         <>
           <h2>その他</h2>
           <div className="card flush">
-            {nisa.map((a) => (
-              <div className="row" key={a.id}>
-                <div className="main">
-                  <div className="title">{a.name}</div>
-                  <div className="sub">積立元本の累計</div>
+            {nisa.map((a) => {
+              const points = pointsInvested(a, data.transactions);
+              return (
+                <div className="row" key={a.id}>
+                  <div className="main">
+                    <div className="title">{a.name}</div>
+                    <div className="sub num">積立元本の累計{points > 0 && `(うちポイント ${yen(points)})`}</div>
+                  </div>
+                  <div className="num">{yen(accountBalance(a, data.transactions))}</div>
                 </div>
-                <div className="num">{yen(accountBalance(a, data.transactions))}</div>
-              </div>
-            ))}
+              );
+            })}
             {unsettled > 0 && (
               <Link className="row" to="/reports" style={{ color: 'inherit', textDecoration: 'none' }}>
                 <div className="main">

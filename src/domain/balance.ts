@@ -13,9 +13,14 @@ export function txEffect(tx: Tx, accountId: string): number {
     case 'adjustment':
       return tx.accountId === accountId ? tx.amount : 0;
     case 'transfer':
-      return (tx.toAccountId === accountId ? tx.amount : 0) - (tx.accountId === accountId ? tx.amount : 0);
+      // ポイントで払った分は移動元から出ていかない(移動先には全額入る)
+      return (tx.toAccountId === accountId ? tx.amount : 0) - (tx.accountId === accountId ? tx.amount - (tx.points ?? 0) : 0);
   }
 }
+
+/** 口座に入った振替のうち、ポイントで払った分の累計(NISAの積立元本の内訳)。 */
+export const pointsInvested = (account: Account, txs: Tx[]) =>
+  txs.reduce((sum, tx) => sum + (tx.kind === 'transfer' && tx.toAccountId === account.id ? (tx.points ?? 0) : 0), 0);
 
 /** 口座残高。カードは未払い額がマイナスで返る。 */
 export function accountBalance(account: Account, txs: Tx[]): number {

@@ -59,6 +59,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     ...(base.accountId ? { [base.kind ?? 'expense']: base.accountId } : {}),
   });
   const [selectedTo, setToAccountId] = useState(base.toAccountId);
+  const [points, setPoints] = useState(base.points !== undefined ? String(base.points) : '');
   const [categoryId, setCategoryId] = useState(base.categoryId);
   // 返金は元の支出のタグをそのまま使う(タグなしなら既定のタグも付けない)
   const [tagId, setTagId] = useState(base.tagId ?? (editing || base.refundOf ? undefined : data.tags[0]?.id));
@@ -89,6 +90,14 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   const setAccountId = (id: string) => setAccountByKind((prev) => ({ ...prev, [kind]: id }));
   const toOptions = accounts.filter((a) => a.id !== accountId);
   const toAccountId = toOptions.some((a) => a.id === selectedTo) ? selectedTo : undefined;
+  // NISAへの積立は、ポイントで払った分を分けて記録できる(全額ポイントなら移動元はなし)
+  const showPoints = kind === 'transfer' && data.accounts.find((a) => a.id === toAccountId)?.type === 'nisa';
+  const amountValue = parseAmount(amount);
+  const pointsValue = showPoints ? parseAmount(points) : undefined;
+  const cashPart =
+    amountValue !== undefined && pointsValue !== undefined && !Number.isNaN(amountValue) && !Number.isNaN(pointsValue) && pointsValue > 0
+      ? amountValue - pointsValue
+      : undefined;
 
   const source = data.incomeSources.find((s) => s.id === incomeSourceId);
   const isReimbursement = kind === 'income' && source?.incomeType === 'reimbursement';
@@ -117,7 +126,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   };
 
   const submit = async () => {
-    const value = parseAmount(amount);
+    const value = amountValue;
     if (value === undefined || Number.isNaN(value) || (kind === 'adjustment' ? value === 0 : value <= 0)) {
       return setError(kind === 'adjustment' ? '金額を0以外の整数で入力してください' : '金額を1円以上の整数で入力してください');
     }
@@ -132,7 +141,11 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     }
     if (!date) return setError(isRefund ? '返金日を入力してください' : hasUseDate ? '購入日を入力してください' : '日付を入力してください');
     if (hasUseDate && !useDate) return setError('計上日(使用日)を入力してください');
-    if (!accountId && !isBeforeStart) return setError(isRefund ? '戻り先を選んでください' : kind === 'income' ? '入金先を選んでください' : kind === 'transfer' ? '移動元を選んでください' : '支払元を選んでください');
+    if (pointsValue !== undefined && (Number.isNaN(pointsValue) || pointsValue < 0 || pointsValue > value)) {
+      return setError('ポイント利用分は0以上、積立額以下の整数で入力してください');
+    }
+    const allPoints = pointsValue === value;
+    if (!accountId && !isBeforeStart && !allPoints) return setError(isRefund ? '戻り先を選んでください' : kind === 'income' ? '入金先を選んでください' : kind === 'transfer' ? (showPoints ? '移動元を選んでください(全額ポイントのときだけ「なし」にできます)' : '移動元を選んでください') : '支払元を選んでください');
     if (kind === 'expense' && !categoryId) return setError('カテゴリを選んでください');
     if (kind === 'income' && !incomeSourceId) return setError('収入源を選んでください');
     if (kind === 'transfer' && (!toAccountId || toAccountId === accountId)) return setError('移動元と異なる移動先を選んでください');
@@ -146,7 +159,8 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
       date,
       kind,
       amount: value,
-      accountId: isBeforeStart ? '' : accountId!,
+      // 記録開始前の収入と、全額ポイントの積立は口座なし
+      accountId: isBeforeStart ? '' : (accountId ?? ''),
       recurringId: base.recurringId,
       recurringDate: base.recurringDate,
       memo: memo.trim() || undefined,
@@ -169,6 +183,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
       if (isBeforeStart) tx.beforeStart = true;
     } else if (kind === 'transfer') {
       tx.toAccountId = toAccountId;
+      if (pointsValue) tx.points = pointsValue;
     }
     // 収入なら精算の紐付けを付け直す(立替精算以外に変えたときは外す)
     await saveTx(tx, kind === 'income' ? (isReimbursement ? settledIds : []) : editing?.kind === 'income' ? [] : undefined);
@@ -242,7 +257,11 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         </div>
       )}
 
-      <Field label={isRefund ? '返金額' : kind === 'income' ? (showTax ? '手取り額(入金額)' : '金額(入金額)') : '金額'}>
+      <Field
+        label={
+          isRefund ? '返金額' : kind === 'income' ? (showTax ? '手取り額(入金額)' : '金額(入金額)') : showPoints ? '積立額(ポイント分を含む)' : '金額'
+        }
+      >
         <AmountInput
           className="amount"
           value={amount}
@@ -280,7 +299,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
 
       <div className={kind === 'transfer' ? 'grid2' : undefined} hidden={isBeforeStart}>
         <Field label={isRefund ? '戻り先' : kind === 'income' ? '入金先' : kind === 'transfer' ? '移動元' : kind === 'adjustment' ? '口座' : '支払元'}>
-          <Select value={accountId} onChange={setAccountId} options={accountOptions} />
+          <Select value={accountId} onChange={setAccountId} options={accountOptions} empty={showPoints ? 'なし(全額ポイント)' : undefined} />
         </Field>
         {kind === 'transfer' && (
           <Field label="移動先">
@@ -288,8 +307,19 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
           </Field>
         )}
       </div>
-      {kind === 'transfer' && (
+      {kind === 'transfer' && !showPoints && (
         <p className="sub">チャージ・ATM引き出し・カードの引き落とし・NISA積立など。収支には計上されません。</p>
+      )}
+      {showPoints && (
+        <>
+          <Field label="うちポイント利用分(任意)">
+            <AmountInput value={points} onChange={setPoints} placeholder="0" />
+          </Field>
+          <p className="sub">
+            積立元本には積立額の全額が入り、移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は「なし」にできます。収支には計上されません。
+            {cashPart !== undefined && cashPart >= 0 && ` 移動元から出る額: ${yen(cashPart)}`}
+          </p>
+        </>
       )}
 
       <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : '日付'}>

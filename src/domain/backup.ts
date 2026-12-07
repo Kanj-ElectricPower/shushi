@@ -54,13 +54,14 @@ export function toCsv(data: AppData): string {
   const category = name(data.categories);
   const tag = name(data.tags);
   const source = name(data.incomeSources);
-  const header = ['日付', '種類', '金額', '口座', '振替先', 'カテゴリ', '目的タグ', '収入源', '額面', '源泉徴収額', '立替', '精算済み', '記録開始前', '計上日', 'メモ'];
+  const header = ['日付', '種類', '金額', 'うちポイント', '口座', '振替先', 'カテゴリ', '目的タグ', '収入源', '額面', '源泉徴収額', '立替', '精算済み', '記録開始前', '計上日', 'メモ'];
   const rows = [...data.transactions]
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt)
     .map((tx) => [
       tx.date,
       tx.refundOf ? '返金' : KIND_LABEL[tx.kind],
       tx.amount,
+      tx.points,
       account(tx.accountId),
       account(tx.toAccountId),
       category(tx.categoryId),

@@ -48,6 +48,11 @@ export interface Tx {
   accountId: string;
   /** 振替: 移動先 */
   toAccountId?: string;
+  /**
+   * 振替(NISA積立): 積立額(amount)のうちポイントで払った額。移動先には amount 全額が入り、
+   * 移動元からは amount − points だけが出ていく。全額ポイントなら移動元はなし(accountId は空文字)。
+   */
+  points?: number;
   categoryId?: string;
   tagId?: string;
   incomeSourceId?: string;
@@ -110,6 +115,8 @@ export interface TxTemplate {
   amount?: number;
   accountId?: string;
   toAccountId?: string;
+  /** 振替(NISA積立): 毎回同じだけ使うポイント */
+  points?: number;
   categoryId?: string;
   tagId?: string;
   incomeSourceId?: string;

@@ -49,7 +49,10 @@ export function lastRecurringAmount(txs: Tx[], recurringId: string): number | un
 
 /** 記録に必要な項目が揃っていて、そのまま確定できるか。 */
 export function isComplete(t: TxTemplate): boolean {
-  if (!t.amount || t.amount <= 0 || !t.accountId) return false;
+  if (!t.amount || t.amount <= 0) return false;
+  // 全額ポイントの積立だけは移動元がなくてよい
+  const allPoints = t.kind === 'transfer' && (t.points ?? 0) >= t.amount;
+  if (!t.accountId && !allPoints) return false;
   if (t.kind === 'expense') return !!t.categoryId;
   if (t.kind === 'income') return !!t.incomeSourceId;
   return !!t.toAccountId && t.toAccountId !== t.accountId;

@@ -581,6 +581,9 @@ function TemplateFields({
   const set = (patch: Partial<TxTemplate>) => onChange({ ...value, ...patch });
   const fromOptions =
     value.kind === 'income' ? accounts.filter((a) => a.type !== 'card' && a.type !== 'nisa') : accounts.filter((a) => a.type !== 'nisa');
+  const isNisa = (id?: string) => data.accounts.find((a) => a.id === id)?.type === 'nisa';
+  // NISAへの積立は、毎回同じだけ使うポイントを決めておける
+  const showPoints = value.kind === 'transfer' && isNisa(value.toAccountId);
   return (
     <>
       {kinds.length > 1 && (
@@ -588,7 +591,7 @@ function TemplateFields({
           <Select value={value.kind} onChange={(v) => onChange({ kind: v as TxTemplate['kind'], amount: value.amount, memo: value.memo })} options={kinds} />
         </Field>
       )}
-      <Field label="金額(毎回変わるなら空欄)">
+      <Field label={showPoints ? '積立額(ポイント分を含む。毎回変わるなら空欄)' : '金額(毎回変わるなら空欄)'}>
         <AmountInput
           value={value.amount !== undefined ? String(value.amount) : ''}
           onChange={(v) => set({ amount: v === '' ? undefined : Number(v) })}
@@ -616,11 +619,22 @@ function TemplateFields({
         <Field label="移動先">
           <Select
             value={value.toAccountId}
-            onChange={(v) => set({ toAccountId: v || undefined })}
+            onChange={(v) => set({ toAccountId: v || undefined, points: isNisa(v) ? value.points : undefined })}
             options={accounts.filter((a) => a.id !== value.accountId)}
             empty="未設定"
           />
         </Field>
+      )}
+      {showPoints && (
+        <>
+          <Field label="うちポイント利用分(毎回変わるなら空欄)">
+            <AmountInput
+              value={value.points !== undefined ? String(value.points) : ''}
+              onChange={(v) => set({ points: v === '' ? undefined : Number(v) })}
+            />
+          </Field>
+          <p className="sub">移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は未設定のままでかまいません。</p>
+        </>
       )}
       <Field label="メモ(任意)">
         <input value={value.memo ?? ''} onChange={(e) => set({ memo: e.target.value || undefined })} />
@@ -635,12 +649,18 @@ function templateSummary(t: TxTemplate, data: AppData): string {
       ? nameOf(data.categories, t.categoryId, 'カテゴリ未設定')
       : t.kind === 'income'
         ? nameOf(data.incomeSources, t.incomeSourceId, '収入源未設定')
-        : `${nameOf(data.accounts, t.accountId, '口座未設定')} → ${nameOf(data.accounts, t.toAccountId, '口座未設定')}`;
-  return [KIND_OPTIONS.find((k) => k.id === t.kind)?.name, what, t.amount ? yen(t.amount) : ''].filter(Boolean).join('・');
+        : `${nameOf(data.accounts, t.accountId, t.amount && t.points === t.amount ? 'ポイント' : '口座未設定')} → ${nameOf(data.accounts, t.toAccountId, '口座未設定')}`;
+  return [KIND_OPTIONS.find((k) => k.id === t.kind)?.name, what, t.amount ? yen(t.amount) : '', t.points ? `うちポイント${yen(t.points)}` : '']
+    .filter(Boolean)
+    .join('・');
 }
 
 function validTemplateAmount(t: TxTemplate): boolean {
   return t.amount === undefined || (Number.isInteger(t.amount) && t.amount > 0);
+}
+
+function validTemplatePoints(t: TxTemplate): boolean {
+  return t.points === undefined || (Number.isInteger(t.points) && t.points > 0 && (t.amount === undefined || t.points <= t.amount));
 }
 
 // ---------- 定期予定 ----------
@@ -681,6 +701,7 @@ function RecurringForm({ rec, onClose }: { rec?: Recurring; onClose: () => void 
     if (!name.trim()) return setError('名前を入力してください');
     if (!startDate) return setError('開始日を入力してください');
     if (!validTemplateAmount(template)) return setError('金額は1円以上の整数で入力するか、空欄にしてください');
+    if (!validTemplatePoints(template)) return setError('ポイント利用分は1円以上、積立額以下の整数で入力するか、空欄にしてください');
     await db.recurrings.put({
       id: rec?.id ?? newId(),
       order: rec?.order ?? nextOrder(data.recurrings),
