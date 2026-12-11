@@ -37,6 +37,13 @@ export function addDays(date: string, delta: number): string {
   return toYmd(new Date(y, m - 1, d + delta));
 }
 
+/** from から to までの日数(to が前なら負)。 */
+export function daysBetween(from: string, to: string): number {
+  const a = parseYmd(from);
+  const b = parseYmd(to);
+  return Math.round((Date.UTC(b.y, b.m - 1, b.d) - Date.UTC(a.y, a.m - 1, a.d)) / 86400000);
+}
+
 export const weekdayOf = (date: string) => {
   const { y, m, d } = parseYmd(date);
   return new Date(y, m - 1, d).getDay();

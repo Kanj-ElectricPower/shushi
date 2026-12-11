@@ -550,6 +550,41 @@ table.legend td.indent {
   padding-left: 22px;
 }
 
+summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+
+details.fold > summary {
+  padding: 12px 14px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+details.fold[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+/* 行の中の補足のリンク(似た記録、返金の元の支出) */
+.linkbtn {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.steps,
+.plainlist {
+  margin: 4px 0 12px;
+  padding-left: 1.4em;
+}
+
 .swatch {
   display: inline-block;
   width: 12px;

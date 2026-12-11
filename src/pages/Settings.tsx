@@ -17,10 +17,12 @@ import {
 } from '../components/ui';
 import { db, loadAll, newId, replaceAll, resetAll, saveTx } from '../db/schema';
 import { DiagnosticsSection } from './Diagnostics';
+import { StatementCheckSection } from './StatementCheck';
 import { parseBackupJson, toBackupJson, toCsv } from '../domain/backup';
 import { accountBalance, upcomingDues } from '../domain/balance';
 import { formatDate, parseYmd, today } from '../domain/dates';
 import type { BusinessDayShift } from '../domain/holidays';
+import { normalizeLabel } from '../domain/statement';
 import {
   ACCOUNT_TYPE_LABEL,
   INCOME_TYPE_LABEL,
@@ -48,6 +50,7 @@ const SECTIONS: { id: string; name: string; hint: string }[] = [
   { id: 'recurrings', name: '定期予定', hint: 'お小遣い、NISA積立、サブスクなど' },
   { id: 'quick', name: 'クイック入力ボタン', hint: 'ホームに並べるよく使う支出' },
   { id: 'walls', name: '年収の壁', hint: '年間の所得集計で目安にする金額' },
+  { id: 'check', name: '記録漏れチェック', hint: 'Claudeが読み取ったカード・Suicaの明細と記録を突き合わせる' },
   { id: 'reconcile', name: '残高照合', hint: '実際の残高との差額を確認して調整' },
   { id: 'backup', name: 'バックアップ', hint: '書き出し・読み込み・初期化' },
   { id: 'diagnostics', name: '動作チェック', hint: '保存が終わらないときの診断' },
@@ -57,7 +60,7 @@ const nextOrder = (list: { order: number }[]) => Math.max(-1, ...list.map((x) =>
 
 type TemplateKey = 'accountId' | 'toAccountId' | 'categoryId' | 'tagId' | 'incomeSourceId';
 
-/** 削除した項目を、定期予定とクイックボタンのひな形から外す。 */
+/** 削除した項目を、定期予定とクイックボタンのひな形(カテゴリは口座の少額の利用のカテゴリも)から外す。 */
 async function stripFromTemplates(data: AppData, keys: TemplateKey[], id: string) {
   const strip = (t: TxTemplate): TxTemplate | undefined => {
     if (!keys.some((k) => t[k] === id)) return undefined;
@@ -72,6 +75,11 @@ async function stripFromTemplates(data: AppData, keys: TemplateKey[], id: string
   for (const q of data.quickButtons) {
     const template = strip(q.template);
     if (template) await db.quickButtons.put({ ...q, template });
+  }
+  if (keys.includes('categoryId')) {
+    for (const a of data.accounts) {
+      if (a.statementSmallUse?.categoryId === id) await db.accounts.update(a.id, { statementSmallUse: undefined });
+    }
   }
 }
 
@@ -208,6 +216,9 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
   const [paymentAccountId, setPaymentAccountId] = useState(account?.paymentAccountId ?? '');
   const [paymentShift, setPaymentShift] = useState<BusinessDayShift>(account?.paymentShift ?? 'next');
   const [archived, setArchived] = useState(account?.archived ?? false);
+  const [statementLabel, setStatementLabel] = useState(account?.statementLabel ?? '');
+  const [smallMax, setSmallMax] = useState(account?.statementSmallUse ? String(account.statementSmallUse.maxAmount) : '');
+  const [smallCategoryId, setSmallCategoryId] = useState(account?.statementSmallUse?.categoryId ?? '');
   const [dueAmounts, setDueAmounts] = useState<Record<string, string>>(() =>
     Object.fromEntries((account?.openingDue ?? []).map((d) => [d.dueDate, String(d.amount)])),
   );
@@ -227,6 +238,19 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
   const save = async () => {
     if (!name.trim()) return setError('名前を入力してください');
     if (data.accounts.some((a) => a.name === name.trim() && a.id !== account?.id)) return setError('同じ名前の口座がすでにあります');
+    const label = statementLabel.trim();
+    const labelOwner = label
+      ? data.accounts.find((a) => a.id !== account?.id && a.statementLabel !== undefined && normalizeLabel(a.statementLabel) === normalizeLabel(label))
+      : undefined;
+    if (labelOwner) return setError(`明細の支払元の名前「${label}」は「${labelOwner.name}」で使っています`);
+    let statementSmallUse: Account['statementSmallUse'];
+    if (type !== 'cash' && type !== 'nisa' && (smallMax.trim() || smallCategoryId)) {
+      const maxAmount = parseAmount(smallMax);
+      if (maxAmount === undefined || Number.isNaN(maxAmount) || maxAmount <= 0 || !smallCategoryId) {
+        return setError('少額の利用のカテゴリは、金額(1円以上)とカテゴリの両方を入れてください');
+      }
+      statementSmallUse = { maxAmount, categoryId: smallCategoryId };
+    }
     const value = type === 'cash' ? 0 : parseAmount(opening);
     if (value === undefined || Number.isNaN(value)) return setError('金額を整数で入力してください');
     let openingDue: OpeningDue[] | undefined = account?.openingDue;
@@ -251,6 +275,9 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
       type,
       openingBalance,
       archived: archived || undefined,
+      statementLabel: label || undefined,
+      statementIgnored: account?.statementIgnored,
+      statementSmallUse,
     };
     if (type === 'card') {
       next.closingDay = closingDay ? Number(closingDay) : undefined;
@@ -357,6 +384,21 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
           ) : (
             <p className="sub">締め日と引落日を設定すると、次回の引落予定額を計算し、引落日にホームへ確定ボタンを表示します。</p>
           )}
+        </>
+      )}
+      {type !== 'cash' && type !== 'nisa' && (
+        <>
+          <Field label="記録漏れチェックでの支払元の名前(任意)">
+            <input value={statementLabel} onChange={(e) => setStatementLabel(e.target.value)} placeholder="例: Suica" />
+          </Field>
+          <p className="sub">Claudeが読み取った明細の支払元がこの名前なら、この口座の明細として突き合わせます。</p>
+          <Field label="少額の利用のカテゴリ(任意)">
+            <div className="grid2">
+              <AmountInput value={smallMax} onChange={setSmallMax} placeholder="この金額以下" />
+              <Select value={smallCategoryId} onChange={setSmallCategoryId} options={data.categories} empty="カテゴリなし" />
+            </div>
+          </Field>
+          <p className="sub">記録漏れチェックから記録するとき、この金額以下の利用は最初からこのカテゴリにします(入力画面で変えられます)。</p>
         </>
       )}
       {account && (
@@ -1162,6 +1204,7 @@ export function Settings() {
       {current.id === 'recurrings' && <RecurringsSection />}
       {current.id === 'quick' && <QuickSection />}
       {current.id === 'walls' && <WallsSection />}
+      {current.id === 'check' && <StatementCheckSection />}
       {current.id === 'reconcile' && <ReconcileSection />}
       {current.id === 'backup' && <BackupSection />}
       {current.id === 'diagnostics' && <DiagnosticsSection />}

@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { lastBackupAt, signedYen, toast, useBusy, useData, yen } from '../components/ui';
+import { lastBackupAt, lastStatementCheckAt, signedYen, toast, useBusy, useData, yen } from '../components/ui';
 import { db, newId, saveTx } from '../db/schema';
 import { accountBalance, cardUnpaid, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
@@ -9,6 +9,8 @@ import type { Tx } from '../domain/types';
 import type { EntryState } from './Entry';
 
 const BACKUP_REMIND_DAYS = 30;
+/** 記録漏れチェックを前回からこの日数あけたら催促する(一度も使っていなければ出さない) */
+const CHECK_REMIND_DAYS = 7;
 
 export function Home() {
   const data = useData();
@@ -28,6 +30,8 @@ export function Home() {
   const backupBase =
     lastBackup ?? data.transactions.reduce<number | undefined>((min, t) => (min === undefined || t.createdAt < min ? t.createdAt : min), undefined);
   const backupDue = backupBase !== undefined && data.transactions.length > 0 && Date.now() - backupBase > BACKUP_REMIND_DAYS * 86400000;
+  const lastCheck = lastStatementCheckAt();
+  const checkDue = lastCheck !== undefined && Date.now() - lastCheck > CHECK_REMIND_DAYS * 86400000;
 
   const pendingTx = (item: PendingItem): Partial<Tx> => ({
     ...item.template,
@@ -98,6 +102,13 @@ export function Home() {
         <div className="notice">
           {lastBackup ? `バックアップを${BACKUP_REMIND_DAYS}日以上書き出していません。` : 'まだバックアップを書き出していません。'}
           データはこの端末の中にしかありません。<Link to="/settings/backup">設定 → バックアップ</Link>から書き出してください。
+        </div>
+      )}
+
+      {checkDue && (
+        <div className="notice">
+          前回の記録漏れチェックから{CHECK_REMIND_DAYS}日以上たちました。Claudeにカード・Suicaの明細を読み取ってもらい、
+          <Link to="/settings/check">記録漏れチェック</Link>に貼り付けてください。
         </div>
       )}
 
@@ -238,6 +249,9 @@ export function Home() {
       )}
 
       <div className="actions">
+        <Link className="btn small" to="/settings/check" style={{ textDecoration: 'none' }}>
+          記録漏れをチェック
+        </Link>
         <Link className="btn small" to="/settings/reconcile" style={{ textDecoration: 'none' }}>
           残高を照合する
         </Link>

@@ -27,6 +27,12 @@ export interface Account {
   paymentAccountId?: string;
   /** カードのみ: スキップした引落予定(約定日または実際の引落日) */
   skipped?: string[];
+  /** 記録漏れチェック: 貼り付けた明細の支払元がこの名前なら、この口座の明細として扱う(例: Suica) */
+  statementLabel?: string;
+  /** 記録漏れチェック: 「無視」にした明細(日付|残高への影響|同じ日・同じ金額の何件目か) */
+  statementIgnored?: string[];
+  /** 記録漏れチェック: この金額以下の利用を記録するときのカテゴリの初期値(コンビニなどの少額の支払い) */
+  statementSmallUse?: { maxAmount: number; categoryId: string };
 }
 
 export interface OpeningDue {

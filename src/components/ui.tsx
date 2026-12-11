@@ -145,6 +145,28 @@ export function markBackup() {
   }
 }
 
+// ---------- 記録漏れチェックの記録(この端末だけの覚え書き) ----------
+
+const LAST_STATEMENT_CHECK_KEY = 'lastStatementCheckAt';
+
+/** 最後に記録漏れチェックで明細を貼り付けた時刻(ミリ秒)。まだなら undefined。 */
+export function lastStatementCheckAt(): number | undefined {
+  try {
+    const v = Number(localStorage.getItem(LAST_STATEMENT_CHECK_KEY));
+    return v > 0 ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function markStatementCheck() {
+  try {
+    localStorage.setItem(LAST_STATEMENT_CHECK_KEY, String(Date.now()));
+  } catch {
+    // 覚えられなくてもチェック自体には影響しない
+  }
+}
+
 /** 画面の切り替え時に先頭へスクロールする(長いフォームの下で保存したとき、結果が見えるように)。 */
 export function useScrollTop() {
   // 新しいブラウザの scrollTo は Promise を返すので、それを片付け関数として返さないようブロックで包む

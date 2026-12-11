@@ -1,0 +1,657 @@
+import { useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Field, Select, markStatementCheck, nameOf, signedYen, toast, useBusy, useData, yen } from '../components/ui';
+import { db, newId } from '../db/schema';
+import { txEffect } from '../domain/balance';
+import { addDays, formatDate, today } from '../domain/dates';
+import { pendingItems } from '../domain/recurring';
+import {
+  ROW_TYPE_LABEL,
+  accountForLabel,
+  checkStatement,
+  counterpartAccount,
+  defaultStartDate,
+  guessCategory,
+  normalizeLabel,
+  parseStatement,
+  refundCandidates,
+  type RowResult,
+} from '../domain/statement';
+import {
+  decodeStatementFile,
+  fileRange,
+  importedRows,
+  readStatementCsv,
+  sameFileRows,
+  type FileStatementRow,
+  type ImportedStatementFile,
+  type StatementFileColumns,
+  type StatementFileError,
+  type StatementFileResult,
+} from '../domain/statementFile';
+import { bookedDate, refundableAmount } from '../domain/summary';
+import type { Tx } from '../domain/types';
+import type { EntryState } from './Entry';
+import { txTitle } from './History';
+
+/*
+ * 記録漏れチェックの画面。Claude が明細を読み取って出力したテキストを貼り付けてもらい、
+ * この端末の中で記録と突き合わせる。カード会社の明細ファイル(CSV)は、この端末の中で直接読む。
+ * 貼り付けたテキストと読み込んだファイルは、記録を入力して戻ってきたときのために端末に覚えておく。
+ */
+
+const TEXT_KEY = 'statementCheckText';
+const START_KEY = 'statementCheckStart';
+/** 無視した明細の覚えは、この日数より前の明細の分を捨てる(Claude が出すのは直近の明細だけなので) */
+const IGNORE_KEEP_DAYS = 400;
+const FILES_KEY = 'statementCheckFiles';
+const LAYOUTS_KEY = 'statementCheckFileLayouts';
+/** 覚えておく明細ファイルの数(古いものから外す) */
+const MAX_FILES = 12;
+
+function readStored(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function store(key: string, value: string) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // 覚えられなくても、開いている間のチェックには影響しない
+  }
+}
+
+function readJson(key: string): unknown {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 覚えておいた明細ファイル。形の崩れたものは捨てる */
+function readFiles(): ImportedStatementFile[] {
+  const value = readJson(FILES_KEY);
+  return Array.isArray(value)
+    ? value.filter((f): f is ImportedStatementFile => !!f && typeof f.id === 'string' && typeof f.accountId === 'string' && Array.isArray(f.rows))
+    : [];
+}
+
+/** 明細ファイルの形(見出しの並び)ごとに、前に選んだ口座 */
+function readLayouts(): Record<string, string> {
+  const value = readJson(LAYOUTS_KEY);
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, string>) : {};
+}
+
+function describeFile(rows: FileStatementRow[]): string {
+  const range = fileRange(rows);
+  return `${rows.length}件${range ? `(${formatDate(range.from)}〜${formatDate(range.to)})` : ''}`;
+}
+
+const describeColumns = (c: StatementFileColumns) =>
+  `日付「${c.date}」・利用先「${c.description ?? 'なし'}」・金額「${c.amount}」${c.refund ? `・払戻「${c.refund}」` : ''}`;
+
+/** 口座の残高への影響を、出ていくものは支出の色、入るものは収入の色で出す。 */
+function Amount({ value }: { value: number }) {
+  return <div className={`num ${value < 0 ? 'expense' : 'income'}`}>{signedYen(value)}</div>;
+}
+
+function RowHead({ r }: { r: RowResult }) {
+  return (
+    <>
+      <div className="title">
+        {formatDate(r.row.date)} {r.row.label}
+        <span className="badge">{ROW_TYPE_LABEL[r.row.type]}</span>
+      </div>
+      <div className="sub title">{r.row.description || '(内容の記載なし)'}</div>
+    </>
+  );
+}
+
+export function StatementCheckSection() {
+  const data = useData();
+  const navigate = useNavigate();
+  const { busy, run } = useBusy();
+  const todayDate = today();
+  const [text, setText] = useState(() => readStored(TEXT_KEY));
+  const [startOverride, setStartOverride] = useState(() => readStored(START_KEY));
+  const [refundLine, setRefundLine] = useState<number>();
+  const [files, setFiles] = useState(readFiles);
+  const [pendingFile, setPendingFile] = useState<{ name: string; result: StatementFileResult }>();
+  const [fileError, setFileError] = useState<{ name: string; error: StatementFileError }>();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const parsedText = useMemo(() => parseStatement(text), [text]);
+  const parsed = useMemo(
+    () => ({ ...parsedText, rows: [...parsedText.rows, ...importedRows(files, data.accounts)] }),
+    [parsedText, files, data.accounts],
+  );
+  const startDate = startOverride || defaultStartDate(data.transactions, todayDate);
+  const result = checkStatement(parsed, {
+    accounts: data.accounts,
+    txs: data.transactions,
+    startDate,
+    pending: pendingItems(data.recurrings, data.accounts, data.transactions, todayDate),
+  });
+  const txById = new Map(data.transactions.map((t) => [t.id, t]));
+  const accountName = (id?: string) => nameOf(data.accounts, id);
+  const rowsWith = (status: RowResult['status']) => result.rows.filter((r) => r.status === status);
+  const missing = rowsWith('missing').sort((a, b) => a.row.date.localeCompare(b.row.date) || a.row.line - b.row.line);
+  const matched = rowsWith('matched');
+  const ignored = rowsWith('ignored');
+  const beforeStart = rowsWith('beforeStart');
+  const unmappedRows = rowsWith('unmapped');
+
+  // 貼り付けた明細の支払元のうち、どの口座か決まっていないもの(明細ファイルは読み込むときに口座を選ぶ)
+  const labels = [
+    ...new Map([...parsedText.rows, ...parsedText.ranges, ...parsedText.balances].map((x) => [normalizeLabel(x.label), x.label])).values(),
+  ];
+  const unmapped = labels.filter((l) => !accountForLabel(l, data.accounts));
+  const labeled = data.accounts.filter((a) => a.statementLabel);
+  const mappable = data.accounts
+    .filter((a) => !a.archived && a.type !== 'nisa' && a.type !== 'cash')
+    .map((a) => ({ id: a.id, name: a.statementLabel ? `${a.name}(今は「${a.statementLabel}」)` : a.name }));
+  const importable = data.accounts.filter((a) => !a.archived && a.type !== 'nisa' && a.type !== 'cash').map((a) => ({ id: a.id, name: a.name }));
+  // 使わなくなった口座のファイルも、今の口座を選択肢に残す
+  const fileOptions = (accountId: string) =>
+    importable.some((a) => a.id === accountId)
+      ? importable
+      : [...importable, ...data.accounts.filter((a) => a.id === accountId).map((a) => ({ id: a.id, name: a.name }))];
+
+  const changeText = (next: string) => {
+    setText(next);
+    setRefundLine(undefined);
+    store(TEXT_KEY, next);
+    if (parseStatement(next).rows.length > 0) markStatementCheck();
+  };
+
+  const paste = async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip.trim()) return toast('クリップボードが空です。Claudeの出力をコピーしてから押してください。', 'warn');
+      changeText(clip);
+    } catch {
+      toast('貼り付けできませんでした。入力欄を長押しして貼り付けてください。', 'warn');
+    }
+  };
+
+  const saveFiles = (next: ImportedStatementFile[]) => {
+    setFiles(next);
+    setRefundLine(undefined);
+    store(FILES_KEY, next.length > 0 ? JSON.stringify(next) : '');
+  };
+
+  const rememberLayout = (layout: string, accountId: string) => store(LAYOUTS_KEY, JSON.stringify({ ...readLayouts(), [layout]: accountId }));
+
+  const addFile = (name: string, result: StatementFileResult, accountId: string, remembered: boolean) => {
+    const entry: ImportedStatementFile = { id: newId(), name, accountId, layout: result.layout, importedAt: Date.now(), rows: result.rows };
+    // 同じ明細のファイルを読み直したときは置き換える
+    saveFiles([...files.filter((f) => !sameFileRows(f.rows, result.rows)), entry].slice(-MAX_FILES));
+    rememberLayout(result.layout, accountId);
+    setPendingFile(undefined);
+    markStatementCheck();
+    toast(
+      `「${name}」を${accountName(accountId)}の明細として読み込みました(${result.rows.length}件)。${remembered ? '口座は「読み込んだ明細ファイル」で変えられます。' : ''}`,
+    );
+  };
+
+  const readFile = async (file: File) => {
+    setPendingFile(undefined);
+    setFileError(undefined);
+    const result = readStatementCsv(decodeStatementFile(await file.arrayBuffer()), todayDate);
+    if ('error' in result) return setFileError({ name: file.name, error: result });
+    const remembered = readLayouts()[result.layout];
+    if (remembered && importable.some((a) => a.id === remembered)) addFile(file.name, result, remembered, true);
+    else setPendingFile({ name: file.name, result });
+  };
+
+  const changeFileAccount = (id: string, accountId: string) => {
+    const target = files.find((f) => f.id === id);
+    if (!accountId || !target) return;
+    saveFiles(files.map((f) => (f.id === id ? { ...f, accountId } : f)));
+    rememberLayout(target.layout, accountId);
+  };
+
+  const changeStart = (value: string) => {
+    setStartOverride(value);
+    store(START_KEY, value);
+  };
+
+  const assign = async (label: string, accountId: string) => {
+    if (!accountId) return;
+    await db.accounts.update(accountId, { statementLabel: label });
+    toast(`「${label}」の明細を「${accountName(accountId)}」として扱います`);
+  };
+
+  const ignore = async (r: RowResult) => {
+    const account = data.accounts.find((a) => a.id === r.accountId);
+    if (!account) return;
+    const cutoff = addDays(todayDate, -IGNORE_KEEP_DAYS);
+    const kept = (account.statementIgnored ?? []).filter((k) => k >= cutoff && k !== r.key);
+    await db.accounts.update(account.id, { statementIgnored: [...kept, r.key] });
+    toast('無視しました。下の「無視した明細」から戻せます。');
+  };
+
+  const unignore = async (r: RowResult) => {
+    const account = data.accounts.find((a) => a.id === r.accountId);
+    if (!account) return;
+    const kept = (account.statementIgnored ?? []).filter((k) => k !== r.key);
+    await db.accounts.update(account.id, { statementIgnored: kept.length > 0 ? kept : undefined });
+  };
+
+  const hintOf = (r: RowResult) =>
+    `明細: ${r.row.label} ${formatDate(r.row.date)} ${yen(r.row.amount)}(${ROW_TYPE_LABEL[r.row.type]})${r.row.description ? ` ${r.row.description}` : ''}`;
+
+  const open = (initial: Partial<Tx>, title: string, r: RowResult) =>
+    navigate('/entry', { state: { initial, title, hint: hintOf(r) } satisfies EntryState });
+
+  const record = (r: RowResult) => {
+    const base = { date: r.row.date, amount: r.row.amount, memo: r.row.description || undefined };
+    switch (r.row.type) {
+      case 'use':
+        return open(
+          {
+            kind: 'expense',
+            accountId: r.accountId,
+            ...base,
+            ...guessCategory(r.row, data.accounts.find((a) => a.id === r.accountId), data.transactions, data.categories),
+          },
+          '記録漏れの入力',
+          r,
+        );
+      case 'transfer':
+        return open({ kind: 'transfer', accountId: r.accountId, toAccountId: counterpartAccount(r, result.rows, data.accounts), ...base }, '記録漏れの入力', r);
+      case 'charge':
+        return open({ kind: 'transfer', accountId: counterpartAccount(r, result.rows, data.accounts), toAccountId: r.accountId, ...base }, '記録漏れの入力', r);
+      case 'deposit':
+        return open({ kind: 'income', accountId: r.accountId, ...base }, '記録漏れの入力', r);
+      case 'refund':
+        return setRefundLine(refundLine === r.row.line ? undefined : r.row.line);
+    }
+  };
+
+  const recordRefund = (r: RowResult, origin: Tx) =>
+    open(
+      {
+        kind: 'expense',
+        refundOf: origin.id,
+        accountId: r.accountId,
+        categoryId: origin.categoryId,
+        tagId: origin.tagId,
+        amount: r.row.amount,
+        date: r.row.date,
+        // 最初は元の支出と同じ月から差し引く(返金の入力画面と同じ)
+        useDate: bookedDate(origin),
+      },
+      '返金の記録',
+      r,
+    );
+
+  const confirmPending = (r: RowResult) => {
+    const p = r.pending!;
+    open(
+      { ...p.template, amount: p.template.amount ?? r.row.amount, date: r.row.date, recurringId: p.recurringId, recurringDate: p.recurringDate },
+      `${p.name}の確定`,
+      r,
+    );
+  };
+
+  const describeTx = (t: Tx) =>
+    [formatDate(t.date), txTitle(t, data), t.kind === 'transfer' ? '' : accountName(t.accountId), yen(t.amount), t.memo].filter(Boolean).join(' ');
+
+  const matchNote = (r: RowResult) => {
+    const txs = r.txIds.map((id) => txById.get(id)).filter((t): t is Tx => !!t);
+    const notes = [
+      r.txIds.length > 1 ? `${r.txIds.length}件に分けて記録` : '',
+      r.groupLines.length > 0 ? `${r.groupLines.length + 1}件をまとめて記録` : '',
+      r.dateGap > 0 ? `記録の日付は${txs.map((t) => formatDate(t.date)).join('、')}` : '',
+    ].filter(Boolean);
+    return `記録: ${txs.map((t) => `${txTitle(t, data)}${t.memo ? `・${t.memo}` : ''}`).join('、')}${notes.length > 0 ? `(${notes.join('・')})` : ''}`;
+  };
+
+  const hasResult = result.rows.length > 0 || result.ranges.length > 0 || result.balances.length > 0;
+
+  return (
+    <>
+      <p className="sub">
+        カードの利用通知メールや交通系ICの利用履歴をClaudeに読み取ってもらい、その出力を貼り付けると、記録と突き合わせて記録漏れの候補を出します。カード会社のサイトでダウンロードした明細のCSVも、そのまま読み込めます。突き合わせはこの端末の中だけで行い、記録の内容や明細ファイルは外に送信しません。
+      </p>
+      {!text && files.length === 0 && (
+        <ol className="sub steps">
+          <li>Claudeで「収支の記録漏れチェック」を頼む(SuicaのPDFや明細のスクショがあれば添付する)</li>
+          <li>出力されたテキストをコピーする</li>
+          <li>下の欄に貼り付ける(カードの明細のCSVは「明細ファイルを読み込む」から)</li>
+        </ol>
+      )}
+      <Field label="Claudeの出力">
+        <textarea rows={5} value={text} onChange={(e) => changeText(e.target.value)} placeholder="ここに貼り付け" spellCheck={false} />
+      </Field>
+      <div className="actions" style={{ marginTop: 0 }}>
+        <button type="button" className="btn small" onClick={() => void paste()}>
+          クリップボードから貼り付け
+        </button>
+        <button type="button" className="btn small" disabled={busy} onClick={() => fileInput.current?.click()}>
+          明細ファイルを読み込む
+        </button>
+        {text && (
+          <button type="button" className="btn small" onClick={() => changeText('')}>
+            クリア
+          </button>
+        )}
+      </div>
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".csv,text/*,application/vnd.ms-excel"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void run(() => readFile(file));
+        }}
+      />
+
+      {pendingFile && (
+        <div className="card" style={{ marginTop: 12 }}>
+          <strong>「{pendingFile.name}」はどの口座の明細ですか？</strong>
+          <p className="sub">
+            {describeFile(pendingFile.result.rows)}。読み取った列: {describeColumns(pendingFile.result.columns)}。同じ形のファイルは、次から自動でこの口座の明細として読み込みます。
+          </p>
+          <Field label="口座">
+            <Select value="" onChange={(v) => v && addFile(pendingFile.name, pendingFile.result, v, false)} options={importable} />
+          </Field>
+          <button type="button" className="btn small" onClick={() => setPendingFile(undefined)}>
+            やめる
+          </button>
+        </div>
+      )}
+
+      {fileError && (
+        <div className="notice" style={{ marginTop: 12 }}>
+          「{fileError.name}」を読み込めませんでした({fileError.error.error})。
+          {fileError.error.firstRow && <>ファイルの最初の行:「{fileError.error.firstRow.slice(0, 10).join(', ')}」</>}
+          <div className="actions" style={{ marginTop: 6 }}>
+            <button type="button" className="btn small" onClick={() => setFileError(undefined)}>
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+
+      {files.length > 0 && (
+        <div className="card" style={{ marginTop: 12 }}>
+          <strong>読み込んだ明細ファイル</strong>
+          {files.map((f) => (
+            <div key={f.id} style={{ marginTop: 8 }}>
+              <div className="sub">
+                {f.name}: {describeFile(f.rows)}
+              </div>
+              <div className="grid2">
+                <Select
+                  value={data.accounts.some((a) => a.id === f.accountId) ? f.accountId : ''}
+                  onChange={(v) => changeFileAccount(f.id, v)}
+                  options={fileOptions(f.accountId)}
+                />
+                <button type="button" className="btn small" onClick={() => saveFiles(files.filter((x) => x.id !== f.id))}>
+                  外す
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {parsed.errors.length > 0 && (
+        <div className="notice" style={{ marginTop: 12 }}>
+          読み取れなかった行があります(この行は突き合わせていません)。
+          <ul className="plainlist">
+            {parsed.errors.map((e) => (
+              <li key={e.line}>
+                {e.line}行目: {e.reason}「{e.text}」
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {text.trim() && !hasResult && parsed.errors.length === 0 && <p className="muted">貼り付けたテキストから、読み取れる明細がありませんでした。</p>}
+
+      {unmapped.length > 0 && (
+        <div className="card" style={{ marginTop: 12 }}>
+          <strong>支払元の口座を選んでください</strong>
+          <p className="sub">次回からは同じ名前の明細を自動でその口座として扱います(設定 → 口座・カードで変更できます)。</p>
+          {unmapped.map((label) => (
+            <Field key={label} label={`「${label}」の明細(${unmappedRows.filter((r) => normalizeLabel(r.row.label) === normalizeLabel(label)).length}件)`}>
+              <Select value="" onChange={(v) => void run(() => assign(label, v))} options={mappable} />
+            </Field>
+          ))}
+        </div>
+      )}
+
+      {hasResult && (
+        <>
+          <div className="card" style={{ marginTop: 12 }}>
+            <div>
+              <strong>明細 {result.rows.length}件</strong>: 記録済み {matched.length}・記録漏れの候補 {missing.length}
+              {ignored.length > 0 && `・無視 ${ignored.length}`}
+              {beforeStart.length > 0 && `・対象外 ${beforeStart.length}`}
+              {unmappedRows.length > 0 && `・口座未設定 ${unmappedRows.length}`}
+            </div>
+            {result.duplicates > 0 && (
+              <div className="sub">貼り付けた明細と明細ファイルの両方にある{result.duplicates}件は、1件として数えています。</div>
+            )}
+            {result.ranges
+              .filter((c) => c.accountId && c.txIds.length === 0)
+              .map((c) => (
+                <div className="sub" key={c.range.line}>
+                  {accountName(c.accountId)}: {formatDate(c.range.from)}〜{formatDate(c.range.to)}の記録はすべて明細にあります。
+                </div>
+              ))}
+            {labeled.length > 0 && (
+              <div className="sub">
+                支払元: {labeled.map((a) => `${a.statementLabel}=${a.name}`).join('、')}
+              </div>
+            )}
+            <details>
+              <summary className="sub">チェックの開始日: {formatDate(startDate)}</summary>
+              <p className="sub">
+                この日より前の明細は、記録を始める前の利用(開始時点の残高・未払い額に入っている分)として対象外にします。最初は、最初に記録を入力した日です。
+              </p>
+              <Field label="開始日">
+                <input type="date" value={startDate} onChange={(e) => changeStart(e.target.value)} />
+              </Field>
+              {startOverride && (
+                <button type="button" className="btn small" onClick={() => changeStart('')}>
+                  最初に記録を入力した日に戻す
+                </button>
+              )}
+            </details>
+          </div>
+
+          {result.balances
+            .filter((b) => b.appBalance !== undefined)
+            .map((b) => {
+              const diff = b.balance.amount - b.appBalance!;
+              // 記録漏れの候補をすべて記録したときの差額
+              const pendingEffect = missing
+                .filter((r) => r.accountId === b.accountId && r.row.date <= b.balance.date)
+                .reduce((sum, r) => sum + r.effect, 0);
+              return (
+                <div className="card" key={b.balance.line}>
+                  <strong>
+                    {accountName(b.accountId)}の残高({formatDate(b.balance.date)}の終わり)
+                  </strong>
+                  <div className="num">
+                    明細 {yen(b.balance.amount)} / アプリ {yen(b.appBalance!)}
+                  </div>
+                  {diff === 0 ? (
+                    <p className="sub">一致しています。</p>
+                  ) : (
+                    <p className="sub">
+                      {diff < 0
+                        ? `アプリの方が ${yen(-diff)} 多くなっています(記録していない支出があるかもしれません)。`
+                        : `アプリの方が ${yen(diff)} 少なくなっています(記録していないチャージや、多く記録した支出があるかもしれません)。`}
+                      {pendingEffect !== 0 && diff === pendingEffect && '記録漏れの候補をすべて記録すると一致します。'}
+                      {diff !== pendingEffect && (
+                        <>
+                          原因が見つからないときは<Link to="/settings/reconcile">残高照合</Link>で調整できます。
+                        </>
+                      )}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+
+          <h2>記録漏れの候補({missing.length}件)</h2>
+          {missing.length === 0 ? (
+            <p className="muted">{result.rows.length > 0 ? '記録漏れの候補はありません。' : '突き合わせる明細がありません。'}</p>
+          ) : (
+            <div className="card flush">
+              {missing.map((r) => {
+                const refunds = refundLine === r.row.line ? refundCandidates(r, data.transactions) : [];
+                return (
+                  <div className="row" key={r.row.line}>
+                    <div className="main">
+                      <RowHead r={r} />
+                      <div className="sub">{accountName(r.accountId)}</div>
+                      {r.pending && (
+                        <div className="sub">
+                          未確定の定期予定「{r.pending.name}」({formatDate(r.pending.date)})と合います。
+                        </div>
+                      )}
+                      {r.similar.map((s) => {
+                        const t = txById.get(s.txId);
+                        return (
+                          t && (
+                            <button type="button" key={s.txId} className="linkbtn" onClick={() => navigate(`/entry/${t.id}`)}>
+                              {s.reason === 'otherAccount' ? '別の支払元で記録した?' : '金額の違う記録?'} {describeTx(t)} ›
+                            </button>
+                          )
+                        );
+                      })}
+                      <div className="actions" style={{ marginTop: 6 }}>
+                        {r.pending && (
+                          <button type="button" className="btn small primary" onClick={() => confirmPending(r)}>
+                            予定を確定
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={`btn small${r.pending ? '' : ' primary'}`}
+                          aria-expanded={r.row.type === 'refund' ? refundLine === r.row.line : undefined}
+                          onClick={() => record(r)}
+                        >
+                          {r.row.type === 'refund' ? '返金を記録' : '記録する'}
+                        </button>
+                        <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => ignore(r))}>
+                          無視
+                        </button>
+                      </div>
+                      {refundLine === r.row.line && (
+                        <div style={{ marginTop: 8 }}>
+                          <div className="sub">どの支出の返金ですか？(返金できる残りが {yen(r.row.amount)} 以上の支出)</div>
+                          {refunds.length === 0 && (
+                            <p className="muted">この支払元に、返金できる支出が見つかりません。元の支出を先に記録してください。</p>
+                          )}
+                          {refunds.map((t) => (
+                            <button type="button" key={t.id} className="linkbtn" onClick={() => recordRefund(r, t)}>
+                              {formatDate(t.date)} {nameOf(data.categories, t.categoryId)}
+                              {t.memo ? ` ${t.memo}` : ''} 残り{yen(refundableAmount(data.transactions, t))} ›
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <Amount value={r.effect} />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {result.ranges
+            .filter((c) => c.accountId && c.txIds.length > 0)
+            .map((c) => (
+              <section key={c.range.line}>
+                <h2>
+                  明細にない記録({accountName(c.accountId)} {formatDate(c.range.from)}〜{formatDate(c.range.to)})
+                </h2>
+                <p className="sub">
+                  明細の期間内なのに、明細に見当たらない記録です。支払元や金額の間違い、二重の記録がないか確認してください。
+                </p>
+                <div className="card flush">
+                  {c.txIds.map((id) => {
+                    const t = txById.get(id);
+                    return (
+                      t && (
+                        <button className="row" key={id} onClick={() => navigate(`/entry/${id}`)}>
+                          <div className="main">
+                            <div className="title">
+                              {formatDate(t.date)} {txTitle(t, data)}
+                            </div>
+                            <div className="sub title">{t.memo}</div>
+                          </div>
+                          <Amount value={txEffect(t, c.accountId!)} />
+                        </button>
+                      )
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+
+          {matched.length > 0 && (
+            <details className="card flush fold">
+              <summary>記録済み({matched.length}件)</summary>
+              {matched.map((r) => (
+                <div className="row" key={r.row.line}>
+                  <div className="main">
+                    <RowHead r={r} />
+                    <div className="sub">{matchNote(r)}</div>
+                  </div>
+                  <Amount value={r.effect} />
+                </div>
+              ))}
+            </details>
+          )}
+
+          {ignored.length > 0 && (
+            <details className="card flush fold">
+              <summary>無視した明細({ignored.length}件)</summary>
+              {ignored.map((r) => (
+                <div className="row" key={r.row.line}>
+                  <div className="main">
+                    <RowHead r={r} />
+                    <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => unignore(r))}>
+                      戻す
+                    </button>
+                  </div>
+                  <Amount value={r.effect} />
+                </div>
+              ))}
+            </details>
+          )}
+
+          {beforeStart.length > 0 && (
+            <details className="card flush fold">
+              <summary>開始日より前の明細(対象外 {beforeStart.length}件)</summary>
+              {beforeStart.map((r) => (
+                <div className="row" key={r.row.line}>
+                  <div className="main">
+                    <RowHead r={r} />
+                  </div>
+                  <Amount value={r.effect} />
+                </div>
+              ))}
+            </details>
+          )}
+        </>
+      )}
+    </>
+  );
+}
