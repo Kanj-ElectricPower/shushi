@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { lastBackupAt, lastStatementCheckAt, signedYen, toast, useBusy, useData, yen } from '../components/ui';
+import { AmountInput } from '../components/AmountInput';
+import { Field, lastBackupAt, lastStatementCheckAt, parseAmount, signedYen, toast, useBusy, useData, yen } from '../components/ui';
 import { db, newId, saveTx } from '../db/schema';
 import { accountBalance, cardUnpaid, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
+import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
 import { isComplete, lastRecurringAmount, pendingItems, type PendingItem } from '../domain/recurring';
 import { monthSummary, unsettledReimbursables } from '../domain/summary';
 import type { Tx } from '../domain/types';
@@ -24,6 +27,13 @@ export function Home() {
   const money = accounts.filter((a) => a.type === 'bank' || a.type === 'ic' || a.type === 'qr');
   const cards = accounts.filter((a) => a.type === 'card');
   const nisa = accounts.filter((a) => a.type === 'nisa');
+  // 投信のカード積立: 次の回の日程(申込締切までにポイント利用の設定を済ませるため)
+  const plans = data.recurrings
+    .filter((r) => r.active && r.freq === 'invest')
+    .map((rec) => ({ rec, next: nextInvest(rec, data.accounts, todayDate) }))
+    .filter((p) => p.next !== undefined);
+  // 未確定の積立に入力したポイント利用分(予定ごと)
+  const [pointsInput, setPointsInput] = useState<Record<string, string>>({});
   const unsettled = unsettledReimbursables(data.transactions).reduce((sum, t) => sum + t.amount, 0);
   // バックアップの催促: 最後の書き出し(まだなら最初の記録)から30日たったら出す
   const lastBackup = lastBackupAt();
@@ -33,14 +43,29 @@ export function Home() {
   const lastCheck = lastStatementCheckAt();
   const checkDue = lastCheck !== undefined && Date.now() - lastCheck > CHECK_REMIND_DAYS * 86400000;
 
-  const pendingTx = (item: PendingItem): Partial<Tx> => ({
-    ...item.template,
-    date: item.date,
-    recurringId: item.recurringId,
-    recurringDate: item.recurringDate,
-  });
+  /** 毎月入力するポイント利用分。空欄は0、数でないか積立額を超えれば NaN。 */
+  const enteredPoints = (item: PendingItem): number | undefined => {
+    if (!item.askPoints) return item.template.points;
+    const p = parseAmount(pointsInput[item.key] ?? '') ?? 0;
+    return Number.isNaN(p) || p < 0 || p > (item.template.amount ?? 0) ? NaN : p || undefined;
+  };
+
+  const pendingTx = (item: PendingItem): Partial<Tx> => {
+    const points = enteredPoints(item);
+    return {
+      ...item.template,
+      ...(item.askPoints && !Number.isNaN(points) ? { points } : {}),
+      date: item.date,
+      recurringId: item.recurringId,
+      recurringDate: item.recurringDate,
+    };
+  };
 
   const confirm = async (item: PendingItem) => {
+    if (Number.isNaN(enteredPoints(item))) {
+      toast('ポイント利用分は0以上、積立額以下の整数で入力してください', 'error');
+      return;
+    }
     // 全額ポイントの積立は移動元なし
     await saveTx({ ...(pendingTx(item) as Tx), accountId: item.template.accountId ?? '', id: newId(), createdAt: Date.now() });
     toast(`「${item.name}」を記録しました`);
@@ -126,15 +151,31 @@ export function Home() {
             {pending.map((item) => (
               <div className="row" key={item.key}>
                 <div className="main">
-                  <div className="title">{item.name}</div>
+                  <div className="title">
+                    {item.name}
+                    {item.invest && `(${formatInvestMonth(item.invest.month)})`}
+                  </div>
                   <div className="sub num">
-                    {formatDate(item.date)}・
+                    {formatDate(item.date)}
+                    {item.invest && ' カード利用'}・
                     {item.template.amount
                       ? yen(item.template.amount)
                       : previousAmount(item) !== undefined
                         ? `金額未定(前回 ${yen(previousAmount(item)!)})`
                         : '金額未設定'}
                   </div>
+                  {item.invest && <div className="sub">約定 {formatDate(item.invest.tradeDate)}予定</div>}
+                  {item.askPoints && isComplete(item.template) && (
+                    <div style={{ marginTop: 6 }}>
+                      <Field label="うちポイント利用分(使っていなければ空欄)">
+                        <AmountInput
+                          value={pointsInput[item.key] ?? ''}
+                          onChange={(v) => setPointsInput((prev) => ({ ...prev, [item.key]: v }))}
+                          placeholder="0"
+                        />
+                      </Field>
+                    </div>
+                  )}
                   <div className="actions" style={{ marginTop: 6 }}>
                     {isComplete(item.template) && (
                       <button className="btn small primary" disabled={busy} onClick={() => void run(() => confirm(item))}>
@@ -219,22 +260,44 @@ export function Home() {
         </>
       )}
 
-      {(nisa.length > 0 || unsettled > 0) && (
+      {(nisa.length > 0 || plans.length > 0 || unsettled > 0) && (
         <>
           <h2>その他</h2>
           <div className="card flush">
             {nisa.map((a) => {
               const points = pointsInvested(a, data.transactions);
+              const waiting = awaitingTrade(a.id, data.recurrings, data.accounts, data.transactions, todayDate);
               return (
                 <div className="row" key={a.id}>
                   <div className="main">
                     <div className="title">{a.name}</div>
                     <div className="sub num">積立元本の累計{points > 0 && `(うちポイント ${yen(points)})`}</div>
+                    {waiting.firstTrade && (
+                      <div className="sub num">
+                        うち約定待ち {yen(waiting.amount)}({formatDate(waiting.firstTrade)}約定予定)
+                      </div>
+                    )}
                   </div>
                   <div className="num">{yen(accountBalance(a, data.transactions))}</div>
                 </div>
               );
             })}
+            {plans.map(({ rec, next }) => (
+              <Link className="row" key={rec.id} to="/settings/recurrings" style={{ color: 'inherit', textDecoration: 'none' }}>
+                <div className="main">
+                  <div className="title">
+                    {rec.name}・次は{formatInvestMonth(next!.month)}
+                  </div>
+                  <div className="sub">
+                    申込締切 {formatDate(next!.deadline)}・ポイント減算 {formatDate(next!.pointsDate)}・カード利用 {formatDate(next!.chargeDate)}
+                  </div>
+                  <div className="sub">
+                    約定 {formatDate(next!.tradeDate)}予定{next!.paymentDate && `・カード引落 ${formatDate(next!.paymentDate)}`}
+                  </div>
+                </div>
+                {rec.template.amount !== undefined && <div className="num">{yen(rec.template.amount)}</div>}
+              </Link>
+            ))}
             {unsettled > 0 && (
               <Link className="row" to="/reports" style={{ color: 'inherit', textDecoration: 'none' }}>
                 <div className="main">

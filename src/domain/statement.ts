@@ -489,6 +489,8 @@ export function checkStatement(parsed: ParsedStatement, opts: CheckOptions): Che
         // 金額を決めていない予定は、向き(出る・入る)が合えば候補にする
         const probe: Tx = { ...t, id: '', createdAt: 0, date: p.date, amount: t.amount ?? Math.abs(r.effect) + (t.points ?? 0), accountId };
         const effect = txEffect(probe, aid);
+        // ポイント利用分を毎回入力する積立は、移動元から出る額が積立額以下なら候補にする
+        if (p.askPoints && t.amount && t.accountId === aid) return effect !== 0 && sameSign(effect, r.effect) && Math.abs(r.effect) <= Math.abs(effect);
         return t.amount ? effect === r.effect : effect !== 0 && sameSign(effect, r.effect);
       })
       .filter((p) => gap(p.date, r.row.date) <= MATCH_WINDOW_DAYS)

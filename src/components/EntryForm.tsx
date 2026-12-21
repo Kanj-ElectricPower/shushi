@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { deleteTx, newId, saveTx } from '../db/schema';
 import { formatDate, today } from '../domain/dates';
+import { formatInvestMonth, investMonthOf, investSchedule, sourceCard } from '../domain/invest';
 import { bookedDate, refundableAmount, refundsOf, unsettledReimbursables } from '../domain/summary';
 import type { Account, Tx, TxKind } from '../domain/types';
 import { AmountInput } from './AmountInput';
+import { InvestScheduleTable } from './InvestScheduleTable';
 import { Chips, Field, Select, nameOf, parseAmount, toast, useBusy, useData, yen } from './ui';
 
 const KINDS: { id: TxKind; name: string }[] = [
@@ -71,6 +73,8 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   const [useDate, setUseDate] = useState(base.useDate ?? '');
   const [memo, setMemo] = useState(base.memo ?? '');
   const [beforeStart, setBeforeStart] = useState(base.beforeStart ?? false);
+  const [tradeDate, setTradeDate] = useState(base.tradeDate ?? '');
+  const [settleDate, setSettleDate] = useState(base.settleDate ?? '');
   const [settledIds, setSettledIds] = useState<string[]>(() =>
     editing ? data.transactions.filter((t) => t.settledByTxId === editing.id).map((t) => t.id) : [],
   );
@@ -97,6 +101,12 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   const cashPart =
     amountValue !== undefined && pointsValue !== undefined && !Number.isNaN(amountValue) && !Number.isNaN(pointsValue) && pointsValue > 0
       ? amountValue - pointsValue
+      : undefined;
+  // 投信のカード積立の記録: その回(M月分)の日程。約定日・受渡日は実績を入れればそれを使う
+  const investRec = data.recurrings.find((r) => r.id === base.recurringId && r.freq === 'invest');
+  const schedule =
+    showPoints && investRec?.invest && base.recurringDate
+      ? investSchedule(investRec.invest, investMonthOf(base.recurringDate), sourceCard(accountId, data.accounts), { tradeDate, settleDate })
       : undefined;
 
   const source = data.incomeSources.find((s) => s.id === incomeSourceId);
@@ -149,6 +159,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     if (kind === 'expense' && !categoryId) return setError('カテゴリを選んでください');
     if (kind === 'income' && !incomeSourceId) return setError('収入源を選んでください');
     if (kind === 'transfer' && (!toAccountId || toAccountId === accountId)) return setError('移動元と異なる移動先を選んでください');
+    if (schedule && tradeDate && settleDate && settleDate < tradeDate) return setError('受渡日は約定日より後の日にしてください');
     const g = showTax ? parseAmount(gross) : undefined;
     const w = showTax ? parseAmount(withholding) : undefined;
     if (Number.isNaN(g) || Number.isNaN(w) || (g ?? 0) < 0 || (w ?? 0) < 0) return setError('額面・源泉徴収額は0以上の整数で入力してください');
@@ -184,6 +195,8 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     } else if (kind === 'transfer') {
       tx.toAccountId = toAccountId;
       if (pointsValue) tx.points = pointsValue;
+      if (schedule && tradeDate) tx.tradeDate = tradeDate;
+      if (schedule && settleDate) tx.settleDate = settleDate;
     }
     // 収入なら精算の紐付けを付け直す(立替精算以外に変えたときは外す)
     await saveTx(tx, kind === 'income' ? (isReimbursement ? settledIds : []) : editing?.kind === 'income' ? [] : undefined);
@@ -322,9 +335,27 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         </>
       )}
 
-      <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : '日付'}>
+      <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : schedule ? '日付(カード利用日)' : '日付'}>
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
       </Field>
+
+      {schedule && (
+        <>
+          <div className="field">
+            <span>{formatInvestMonth(schedule.month)}の日程</span>
+            <InvestScheduleTable schedules={[schedule]} />
+          </div>
+          <div className="grid2">
+            <Field label="約定日(実績)">
+              <input type="date" value={tradeDate} onChange={(e) => setTradeDate(e.target.value)} />
+            </Field>
+            <Field label="受渡日(実績)">
+              <input type="date" value={settleDate} onChange={(e) => setSettleDate(e.target.value)} />
+            </Field>
+          </div>
+          <p className="sub">取引履歴で約定日・受渡日が分かったら入れてください。空欄の間は予定日として扱います(海外市場の休場などでずれることがあります)。</p>
+        </>
+      )}
 
       {showUseDate && (
         <>

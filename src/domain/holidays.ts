@@ -74,6 +74,20 @@ export function isBankBusinessDay(date: string): boolean {
   return md !== '12-31' && md !== '01-02' && md !== '01-03';
 }
 
+/**
+ * date から n 営業日後(n が負なら前)の日。date が休業日でも date を起点に数える。
+ * 証券会社の営業日も銀行と同じ(土日・祝日・年末年始 12/31〜1/3 が休み)として数える。
+ */
+export function addBusinessDays(date: string, n: number): string {
+  const step = n < 0 ? -1 : 1;
+  let d = date;
+  for (let left = Math.abs(n); left > 0; ) {
+    d = addDays(d, step);
+    if (isBankBusinessDay(d)) left--;
+  }
+  return d;
+}
+
 export type BusinessDayShift = 'next' | 'prev' | 'none';
 
 /** 営業日でなければ、翌営業日(next)または前営業日(prev)にずらす。 */

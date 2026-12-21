@@ -1,11 +1,13 @@
 import { cardRecurringId, cardStatements } from './balance';
 import { addDays, addMonths, dateInMonth, monthOf, weekdayOf } from './dates';
+import { investKey, investOccurrences, type InvestSchedule } from './invest';
 import type { Account, Recurring, Tx, TxTemplate } from './types';
 
-/** startDate から upto までの予定日(両端含む)。 */
+/** startDate から upto までの予定日(両端含む)。投信のカード積立はカード利用日。 */
 export function occurrences(rec: Recurring, upto: string): string[] {
   const dates: string[] = [];
   if (rec.startDate > upto) return dates;
+  if (rec.freq === 'invest') return investOccurrences(rec, [], rec.startDate, upto).map((s) => s.chargeDate);
   if (rec.freq === 'weekly') {
     let date = rec.startDate;
     while (weekdayOf(date) !== rec.day) date = addDays(date, 1);
@@ -32,6 +34,10 @@ export interface PendingItem {
   template: TxTemplate;
   /** カード引落の予定ならそのカード */
   cardId?: string;
+  /** 投信のカード積立ならその回の日程 */
+  invest?: InvestSchedule;
+  /** 投信のカード積立で、ポイント利用分を毎回入力する(ひな形にポイントを決めていない) */
+  askPoints?: boolean;
 }
 
 /**
@@ -45,6 +51,13 @@ export function lastRecurringAmount(txs: Tx[], recurringId: string): number | un
     if (!last || tx.date > last.date || (tx.date === last.date && tx.createdAt > last.createdAt)) last = tx;
   }
   return last?.amount;
+}
+
+/** その定期予定で確定した記録のうち、最後の記録の日付。まだなければ undefined。 */
+export function lastRecurringDate(txs: Tx[], recurringId: string): string | undefined {
+  let last: string | undefined;
+  for (const tx of txs) if (tx.recurringId === recurringId && (!last || tx.date > last)) last = tx.date;
+  return last;
 }
 
 /** 記録に必要な項目が揃っていて、そのまま確定できるか。 */
@@ -64,6 +77,24 @@ export function pendingItems(recurrings: Recurring[], accounts: Account[], txs: 
   const items: PendingItem[] = [];
   for (const rec of recurrings) {
     if (!rec.active) continue;
+    if (rec.freq === 'invest') {
+      // 「M月分」ごとに、カード利用日に出す
+      for (const s of investOccurrences(rec, accounts, rec.startDate, todayDate)) {
+        const key = investKey(s.month);
+        if (done.has(`${rec.id}|${key}`) || rec.skipped.includes(key)) continue;
+        items.push({
+          key: `${rec.id}|${key}`,
+          recurringId: rec.id,
+          date: s.chargeDate,
+          recurringDate: key,
+          name: rec.name,
+          template: rec.template,
+          invest: s,
+          askPoints: rec.template.points === undefined,
+        });
+      }
+      continue;
+    }
     for (const date of occurrences(rec, todayDate)) {
       if (done.has(`${rec.id}|${date}`) || rec.skipped.includes(date)) continue;
       items.push({ key: `${rec.id}|${date}`, recurringId: rec.id, date, recurringDate: date, name: rec.name, template: rec.template });

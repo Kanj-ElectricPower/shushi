@@ -182,6 +182,21 @@ describe('記録漏れチェック: 突き合わせ', () => {
     expect(byLine(r.rows, 2).pending?.key).toBe('variable');
   });
 
+  it('ポイント利用分を毎回入力する積立は、積立額以下のカード利用を候補にする', () => {
+    const plan: PendingItem = {
+      key: 'plan',
+      recurringId: 'plan',
+      date: '2026-11-20',
+      recurringDate: '2026-12-01',
+      name: '積立',
+      template: { kind: 'transfer', amount: 10000, accountId: 'cardA', toAccountId: 'nisa' },
+      askPoints: true,
+    };
+    const r = check(['CardA|2026-11-20|9500|利用', 'CardA|2026-11-20|12000|利用'].join('\n'), [], { pending: [plan] });
+    expect(byLine(r.rows, 1).pending?.key).toBe('plan');
+    expect(byLine(r.rows, 2).pending).toBeUndefined();
+  });
+
   it('範囲を指定した口座は、範囲内で明細にない記録を返す', () => {
     const recorded = expense('2026-12-02', 178, 'suica');
     const extra = expense('2026-12-03', 500, 'suica');

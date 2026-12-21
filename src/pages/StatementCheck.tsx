@@ -294,8 +294,11 @@ export function StatementCheckSection() {
 
   const confirmPending = (r: RowResult) => {
     const p = r.pending!;
+    const t = p.template;
+    // ポイント利用分を毎回入力する積立は、積立額と明細の額(移動元から出た額)の差をポイント利用分にする
+    const points = p.askPoints && t.amount && t.accountId === r.accountId ? t.amount - r.row.amount || undefined : t.points;
     open(
-      { ...p.template, amount: p.template.amount ?? r.row.amount, date: r.row.date, recurringId: p.recurringId, recurringDate: p.recurringDate },
+      { ...t, amount: t.amount ?? r.row.amount, points, date: r.row.date, recurringId: p.recurringId, recurringDate: p.recurringDate },
       `${p.name}の確定`,
       r,
     );

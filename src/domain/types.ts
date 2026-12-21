@@ -87,8 +87,12 @@ export interface Tx {
   /** 立替支出: 精算した収入の id */
   settledByTxId?: string;
   recurringId?: string;
-  /** 定期予定のどの回を確定した記録か */
+  /** 定期予定のどの回を確定した記録か(投信のカード積立は「M月分」を YYYY-MM-01 で持つ) */
   recurringDate?: string;
+  /** 投信のカード積立: 実際の約定日(空なら予定日) */
+  tradeDate?: string;
+  /** 投信のカード積立: 実際の受渡日(空なら予定日) */
+  settleDate?: string;
   memo?: string;
   createdAt: number;
 }
@@ -129,17 +133,41 @@ export interface TxTemplate {
   memo?: string;
 }
 
-export type Freq = 'monthly' | 'weekly' | 'yearly';
+/** invest=投信のカード積立(各回の日を営業日で数える) */
+export type Freq = 'monthly' | 'weekly' | 'yearly' | 'invest';
+
+/**
+ * 投信のカード積立の日程の決め方。「M月分」は指定日が M月にある回。
+ * 申込締切・ポイント減算日・カード利用日は、前月の起点日が休業日でも起点日から営業日で数える。
+ */
+export interface InvestRule {
+  /** 起点日: (M-1)月のこの日(1-31、31は月末) */
+  baseDay: number;
+  /** 申込締切: 起点日の何営業日前 */
+  deadlineBefore: number;
+  /** ポイント減算日: 起点日の何営業日前 */
+  pointsBefore: number;
+  /** カード利用日: 起点日の何営業日前。この日に記録する */
+  chargeBefore: number;
+  /** 指定日: M月のこの日(休業日なら翌営業日) */
+  orderDay: number;
+  /** 約定日: 指定日の何営業日後(予定) */
+  tradeAfter: number;
+  /** 受渡日: 約定日の何営業日後(予定) */
+  settleAfter: number;
+}
 
 export interface Recurring {
   id: string;
   name: string;
   freq: Freq;
-  /** monthly/yearly: 日(1-31、31は月末) / weekly: 曜日(0=日) */
+  /** monthly/yearly: 日(1-31、31は月末) / weekly: 曜日(0=日) / invest: 使わない(指定日) */
   day: number;
   /** yearly: 月(1-12) */
   month?: number;
-  /** この日以降の予定だけを出す */
+  /** invest: 日程の決め方 */
+  invest?: InvestRule;
+  /** この日以降の予定だけを出す(invest はカード利用日で比べる) */
   startDate: string;
   active: boolean;
   template: TxTemplate;

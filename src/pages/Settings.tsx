@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { AmountInput } from '../components/AmountInput';
+import { InvestScheduleTable } from '../components/InvestScheduleTable';
 import {
   Field,
   Select,
@@ -20,8 +21,10 @@ import { DiagnosticsSection } from './Diagnostics';
 import { StatementCheckSection } from './StatementCheck';
 import { parseBackupJson, toBackupJson, toCsv } from '../domain/backup';
 import { accountBalance, upcomingDues } from '../domain/balance';
-import { formatDate, parseYmd, today } from '../domain/dates';
+import { addDays, formatDate, parseYmd, today } from '../domain/dates';
 import type { BusinessDayShift } from '../domain/holidays';
+import { DEFAULT_INVEST_RULE, sourceCard, upcomingSchedules } from '../domain/invest';
+import { lastRecurringDate } from '../domain/recurring';
 import { normalizeLabel } from '../domain/statement';
 import {
   ACCOUNT_TYPE_LABEL,
@@ -33,6 +36,7 @@ import {
   type IncomeSource,
   type IncomeType,
   type IncomeWall,
+  type InvestRule,
   type WallBasis,
   WALL_BASIS_LABEL,
   type OpeningDue,
@@ -613,10 +617,13 @@ function TemplateFields({
   value,
   onChange,
   kinds = KIND_OPTIONS,
+  invest = false,
 }: {
   value: TxTemplate;
   onChange: (t: TxTemplate) => void;
   kinds?: typeof KIND_OPTIONS;
+  /** 投信のカード積立(ポイントは空欄なら毎回入力する) */
+  invest?: boolean;
 }) {
   const data = useData();
   const accounts = data.accounts.filter((a) => !a.archived);
@@ -669,13 +676,16 @@ function TemplateFields({
       )}
       {showPoints && (
         <>
-          <Field label="うちポイント利用分(毎回変わるなら空欄)">
+          <Field label={invest ? 'うちポイント利用分(毎月変わるなら空欄。確定のときに入力)' : 'うちポイント利用分(毎回変わるなら空欄)'}>
             <AmountInput
               value={value.points !== undefined ? String(value.points) : ''}
               onChange={(v) => set({ points: v === '' ? undefined : Number(v) })}
             />
           </Field>
-          <p className="sub">移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は未設定のままでかまいません。</p>
+          <p className="sub">
+            移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は未設定のままでかまいません。
+            {invest && ' カードの請求額は「積立額 − ポイント利用分」です。'}
+          </p>
         </>
       )}
       <Field label="メモ(任意)">
@@ -711,11 +721,18 @@ const FREQ_OPTIONS = [
   { id: 'monthly', name: '毎月' },
   { id: 'weekly', name: '毎週' },
   { id: 'yearly', name: '毎年' },
+  { id: 'invest', name: '毎月(投信のカード積立)' },
 ];
+const TRANSFER_ONLY = KIND_OPTIONS.filter((k) => k.id === 'transfer');
+const BEFORE_OPTIONS = Array.from({ length: 11 }, (_, i) => ({ id: String(i), name: i === 0 ? '起点日' : `${i}営業日前` }));
+const AFTER_OPTIONS = Array.from({ length: 11 }, (_, i) => ({ id: String(i), name: i === 0 ? '同じ日' : `${i}営業日後` }));
+/** 設定画面で何か月先まで日程を見せるか */
+const INVEST_PREVIEW_MONTHS = 3;
 const WEEKDAY_OPTIONS = ['日', '月', '火', '水', '木', '金', '土'].map((name, i) => ({ id: String(i), name: `${name}曜日` }));
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => ({ id: String(i + 1), name: `${i + 1}月` }));
 
 function scheduleLabel(r: Recurring): string {
+  if (r.freq === 'invest') return '毎月・投信のカード積立';
   if (r.freq === 'weekly') return `毎週${nameOf(WEEKDAY_OPTIONS, String(r.day))}`;
   const day = nameOf(DAY_OPTIONS, String(r.day));
   return r.freq === 'yearly' ? `毎年${r.month}月${day}` : `毎月${day}`;
@@ -730,12 +747,28 @@ function RecurringForm({ rec, onClose }: { rec?: Recurring; onClose: () => void 
   const [startDate, setStartDate] = useState(rec?.startDate ?? today());
   const [active, setActive] = useState(rec?.active ?? true);
   const [template, setTemplate] = useState<TxTemplate>(rec?.template ?? { kind: 'expense' });
+  const [rule, setRule] = useState<InvestRule>(rec?.invest ?? DEFAULT_INVEST_RULE);
+  const [shiftedFrom, setShiftedFrom] = useState<string>();
   const [error, setError] = useState('');
   const { busy, run } = useBusy();
+  const isInvest = freq === 'invest';
+  const setRuleField = (key: keyof InvestRule) => (v: string) => setRule((prev) => ({ ...prev, [key]: Number(v) }));
+  // 日程の確認用: 開始日(今日より前なら今日)から数か月分
+  const previewFrom = startDate > today() ? startDate : today();
+  const preview = isInvest ? upcomingSchedules(rule, sourceCard(template.accountId, data.accounts), previewFrom, INVEST_PREVIEW_MONTHS) : [];
 
   const changeFreq = (next: Freq) => {
     // 曜日(0-6)と日(1-31)は範囲が違うので切り替え時に初期化する
     if ((next === 'weekly') !== (freq === 'weekly')) setDay('1');
+    if (next === 'invest') {
+      if (template.kind !== 'transfer') setTemplate({ kind: 'transfer', amount: template.amount, memo: template.memo });
+      // 固定日の予定から切り替えると、記録済みの回が「M月分」として出直すので、開始日を最後の記録の翌日にずらす
+      const last = rec && rec.freq !== 'invest' ? lastRecurringDate(data.transactions, rec.id) : undefined;
+      if (last && last >= startDate) {
+        setStartDate(addDays(last, 1));
+        setShiftedFrom(last);
+      }
+    }
     setFreq(next);
   };
 
@@ -744,13 +777,17 @@ function RecurringForm({ rec, onClose }: { rec?: Recurring; onClose: () => void 
     if (!startDate) return setError('開始日を入力してください');
     if (!validTemplateAmount(template)) return setError('金額は1円以上の整数で入力するか、空欄にしてください');
     if (!validTemplatePoints(template)) return setError('ポイント利用分は1円以上、積立額以下の整数で入力するか、空欄にしてください');
+    if (isInvest && (template.kind !== 'transfer' || data.accounts.find((a) => a.id === template.toAccountId)?.type !== 'nisa')) {
+      return setError('投信のカード積立は、移動先にNISAの口座を選んでください');
+    }
     await db.recurrings.put({
       id: rec?.id ?? newId(),
       order: rec?.order ?? nextOrder(data.recurrings),
       name: name.trim(),
       freq,
-      day: Number(day),
+      day: isInvest ? rule.orderDay : Number(day),
       month: freq === 'yearly' ? Number(month) : undefined,
+      invest: isInvest ? rule : undefined,
       startDate,
       active,
       template,
@@ -784,14 +821,57 @@ function RecurringForm({ rec, onClose }: { rec?: Recurring; onClose: () => void 
             <Select value={month} onChange={setMonth} options={MONTH_OPTIONS} />
           </Field>
         )}
-        <Field label={freq === 'weekly' ? '曜日' : '日'}>
-          <Select value={day} onChange={setDay} options={freq === 'weekly' ? WEEKDAY_OPTIONS : DAY_OPTIONS} />
-        </Field>
+        {!isInvest && (
+          <Field label={freq === 'weekly' ? '曜日' : '日'}>
+            <Select value={day} onChange={setDay} options={freq === 'weekly' ? WEEKDAY_OPTIONS : DAY_OPTIONS} />
+          </Field>
+        )}
       </div>
-      <Field label="開始日(この日以降の予定を表示)">
+      {isInvest && (
+        <>
+          <p className="sub">
+            「M月分」は指定日がM月にある回です。前月の起点日から営業日(土日・祝日・12/31〜1/3を除く)で数え、カード利用日にホームの予定に出ます。
+            ポイント利用分は毎月の確定のときに入力します(上限超過・残高不足・エラーで使われなかった月は0)。カード決済のエラーで買付されなかった月は「スキップ」にしてください。
+          </p>
+          <div className="grid2">
+            <Field label="起点日(前月の)">
+              <Select value={String(rule.baseDay)} onChange={setRuleField('baseDay')} options={DAY_OPTIONS} />
+            </Field>
+            <Field label="申込締切">
+              <Select value={String(rule.deadlineBefore)} onChange={setRuleField('deadlineBefore')} options={BEFORE_OPTIONS} />
+            </Field>
+            <Field label="ポイント減算日">
+              <Select value={String(rule.pointsBefore)} onChange={setRuleField('pointsBefore')} options={BEFORE_OPTIONS} />
+            </Field>
+            <Field label="カード利用日(記録する日)">
+              <Select value={String(rule.chargeBefore)} onChange={setRuleField('chargeBefore')} options={BEFORE_OPTIONS} />
+            </Field>
+            <Field label="指定日(休業日なら翌営業日)">
+              <Select value={String(rule.orderDay)} onChange={setRuleField('orderDay')} options={DAY_OPTIONS} />
+            </Field>
+            <Field label="約定日(指定日から)">
+              <Select value={String(rule.tradeAfter)} onChange={setRuleField('tradeAfter')} options={AFTER_OPTIONS} />
+            </Field>
+            <Field label="受渡日(約定日から)">
+              <Select value={String(rule.settleAfter)} onChange={setRuleField('settleAfter')} options={AFTER_OPTIONS} />
+            </Field>
+          </div>
+        </>
+      )}
+      <Field label={isInvest ? '開始日(カード利用日がこの日以降の回を表示)' : '開始日(この日以降の予定を表示)'}>
         <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
       </Field>
-      <TemplateFields value={template} onChange={setTemplate} />
+      {shiftedFrom && (
+        <p className="sub">すでに記録した回が重ねて出ないよう、開始日をこの予定の最後の記録({formatDate(shiftedFrom)})の翌日にしました。</p>
+      )}
+      <TemplateFields value={template} onChange={setTemplate} kinds={isInvest ? TRANSFER_ONLY : KIND_OPTIONS} invest={isInvest} />
+      {preview.length > 0 && (
+        <div className="field">
+          <span>これからの日程</span>
+          <InvestScheduleTable schedules={preview} />
+          <p className="sub">約定日・受渡日は海外市場の休場などで後ろにずれることがあります。記録を開くと実際の日付に直せます。</p>
+        </div>
+      )}
       <label className="check">
         <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
         <span>有効(予定日にホームへ表示する)</span>

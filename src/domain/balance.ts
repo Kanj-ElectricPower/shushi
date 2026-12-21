@@ -119,6 +119,21 @@ export interface CardSchedule {
   paymentShift?: BusinessDayShift;
 }
 
+/**
+ * その日の利用分が引き落とされる回(cardStatements と同じ締め・引落の数え方)。
+ * カードでないか、締め日・引落日が未設定なら undefined。
+ */
+export function cardPaymentFor(card: Account, useDate: string): { closingDate: string; dueDate: string; paymentDate: string } | undefined {
+  if (card.type !== 'card' || !card.closingDay || !card.paymentDay) return undefined;
+  const offset = card.paymentMonthOffset ?? 1;
+  const [y, m] = monthOf(useDate).split('-').map(Number);
+  // 締め日を過ぎた利用は翌月の締めに入る
+  const closingMonth = useDate <= dateInMonth(y, m, card.closingDay) ? m : m + 1;
+  const closingDate = dateInMonth(y, closingMonth, card.closingDay);
+  const dueDate = dateInMonth(y, closingMonth + offset, card.paymentDay);
+  return { closingDate, dueDate, paymentDate: shiftToBusinessDay(dueDate, card.paymentShift ?? 'next') };
+}
+
 export interface UpcomingDue {
   /** 利用期間の初日と締め日 */
   periodStart: string;
