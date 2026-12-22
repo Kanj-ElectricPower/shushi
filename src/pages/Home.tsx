@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { AmountInput } from '../components/AmountInput';
 import { Field, lastBackupAt, lastStatementCheckAt, parseAmount, signedYen, toast, useBusy, useData, yen } from '../components/ui';
 import { db, newId, saveTx } from '../db/schema';
-import { accountBalance, cardUnpaid, nextCardPayment, pointsInvested } from '../domain/balance';
+import { accountBalance, cardUnpaid, effectiveBalance, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
 import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
 import { isComplete, lastRecurringAmount, pendingItems, type PendingItem } from '../domain/recurring';
@@ -24,9 +24,10 @@ export function Home() {
   const summary = monthSummary(data.transactions, data.incomeSources, month);
   const pending = pendingItems(data.recurrings, data.accounts, data.transactions, todayDate);
   const accounts = data.accounts.filter((a) => !a.archived);
-  const money = accounts.filter((a) => a.type === 'bank' || a.type === 'ic' || a.type === 'qr');
+  const money = accounts.filter(isMoney);
   const cards = accounts.filter((a) => a.type === 'card');
   const nisa = accounts.filter((a) => a.type === 'nisa');
+  const effective = effectiveBalance(data.accounts, data.transactions);
   // 投信のカード積立: 次の回の日程(申込締切までにポイント利用の設定を済ませるため)
   const plans = data.recurrings
     .filter((r) => r.active && r.freq === 'invest')
@@ -122,6 +123,20 @@ export function Home() {
           </div>
         )}
       </div>
+
+      {/* カードがなければ残高の合計と同じ額になるので出さない */}
+      {money.length > 0 && cards.length > 0 && (
+        <div className="card">
+          <div className="headline">
+            <span>実質残高</span>
+            <strong className={effective.net < 0 ? 'expense' : undefined}>{yen(effective.net)}</strong>
+          </div>
+          <div className="sub">
+            <span className="num">残高の合計 {yen(effective.money)}</span> <span className="num">− カードの未払い {yen(effective.unpaid)}</span>
+          </div>
+          <div className="sub">NISAと現金は含みません。</div>
+        </div>
+      )}
 
       {backupDue && (
         <div className="notice">
@@ -225,7 +240,7 @@ export function Home() {
             ))}
             <div className="row">
               <div className="main sub">合計</div>
-              <div className="num">{yen(money.reduce((sum, a) => sum + accountBalance(a, data.transactions), 0))}</div>
+              <div className="num">{yen(effective.money)}</div>
             </div>
           </div>
         </>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseBackupJson, toBackupJson, toCsv } from './backup';
-import { accountBalance, cardRecurringId, cardStatements, cardUnpaid, nextCardPayment, pointsInvested } from './balance';
+import { accountBalance, cardRecurringId, cardStatements, cardUnpaid, effectiveBalance, nextCardPayment, pointsInvested } from './balance';
 import { isComplete, lastRecurringAmount, occurrences, pendingItems } from './recurring';
 import { annualIncome, monthSummary, refundableAmount, refundsOf, taxableYear, unsettledReimbursables } from './summary';
 import type { Account, AppData, IncomeSource, Recurring, Tx } from './types';
@@ -136,6 +136,48 @@ describe('クレジットカード', () => {
     // 引落日から離れた日の振替は、その回の引落とはみなさない
     const far = tx({ date: '2026-11-25', kind: 'transfer', amount: 10000, accountId: 'bank', toAccountId: 'card' });
     expect(pendingItems([], [card], [...txs, far], '2026-12-12').length).toBe(1);
+  });
+});
+
+describe('実質残高', () => {
+  const qr: Account = { id: 'qr', name: 'QR決済', type: 'qr', openingBalance: 5000, order: 4 };
+  const cash: Account = { id: 'cash', name: '現金', type: 'cash', openingBalance: 0, order: 5 };
+  // 記録開始時点で未払いが20,000円あるカード
+  const card2: Account = { ...card, id: 'card2', name: 'カード2', openingBalance: -20000, order: 6 };
+  const accounts = [bank, ic, nisa, card, qr, cash, card2];
+
+  it('銀行・交通系IC・QR決済の残高から全カードの未払いを引き、NISAと現金は含めない', () => {
+    const txs = [
+      tx({ date: '2026-11-01', kind: 'income', amount: 30000, accountId: 'cash' }),
+      tx({ date: '2026-11-02', kind: 'transfer', amount: 10000, accountId: 'bank', toAccountId: 'nisa' }),
+      tx({ date: '2026-11-03', kind: 'transfer', amount: 3000, accountId: 'bank', toAccountId: 'ic' }),
+      tx({ date: '2026-11-04', kind: 'expense', amount: 600, accountId: 'qr' }),
+      tx({ date: '2026-11-05', kind: 'expense', amount: 4000, accountId: 'card' }),
+    ];
+    // 銀行 87,000 + IC 3,000 + QR 4,400 − (カード 4,000 + カード2 20,000)
+    expect(effectiveBalance(accounts, txs)).toEqual({ money: 94400, unpaid: 24000, net: 70400 });
+  });
+
+  it('カードを使った時点で減り、カードでのチャージと引き落としでは変わらない', () => {
+    const net = (txs: Tx[]) => effectiveBalance(accounts, txs).net;
+    const use = tx({ date: '2026-11-10', kind: 'expense', amount: 7000, accountId: 'card' });
+    const charge = tx({ date: '2026-11-11', kind: 'transfer', amount: 2000, accountId: 'card', toAccountId: 'ic' });
+    const payment = tx({ date: '2026-12-10', kind: 'transfer', amount: 9000, accountId: 'bank', toAccountId: 'card' });
+    expect(net([])).toBe(85000);
+    expect(net([use])).toBe(78000);
+    expect(net([use, charge])).toBe(78000);
+    expect(net([use, charge, payment])).toBe(78000);
+    expect(effectiveBalance(accounts, [use, charge, payment])).toEqual({ money: 98000, unpaid: 20000, net: 78000 });
+  });
+
+  it('NISAのクレカ積立は、ポイント分を引いたカードの利用額だけ減る', () => {
+    const invest = tx({ date: '2026-11-20', kind: 'transfer', amount: 10000, points: 500, accountId: 'card', toAccountId: 'nisa' });
+    expect(effectiveBalance(accounts, [invest])).toEqual({ money: 105000, unpaid: 29500, net: 75500 });
+  });
+
+  it('未払いが残高を上回ればマイナスになり、使わなくなった口座・カードは含めない', () => {
+    expect(effectiveBalance([{ ...bank, openingBalance: 15000 }, card2], []).net).toBe(-5000);
+    expect(effectiveBalance([bank, { ...qr, archived: true }, { ...card2, archived: true }], [])).toEqual({ money: 100000, unpaid: 0, net: 100000 });
   });
 });
 

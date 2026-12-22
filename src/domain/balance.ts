@@ -32,6 +32,33 @@ export const cardUnpaid = (card: Account, txs: Tx[]) => -accountBalance(card, tx
 /** 現金は残高を追わない。 */
 export const tracksBalance = (account: Account) => account.type !== 'cash';
 
+/** 残高の合計に数える口座。カードは未払い額、NISAは積立元本として別に扱う。 */
+export const isMoney = (account: Account) => account.type === 'bank' || account.type === 'ic' || account.type === 'qr';
+
+export interface EffectiveBalance {
+  /** 銀行口座・交通系IC・QR決済の残高の合計 */
+  money: number;
+  /** カードの未払い額の合計 */
+  unpaid: number;
+  /** 実質残高(money − unpaid) */
+  net: number;
+}
+
+/**
+ * 実質残高: 残高の合計から、これから引き落とされるカードの未払い額を引いた額。
+ * NISAの積立元本と、残高を追わない現金は含めない。使わなくなった口座・カードはホームの表示と同じく除く。
+ */
+export function effectiveBalance(accounts: Account[], txs: Tx[]): EffectiveBalance {
+  let money = 0;
+  let unpaid = 0;
+  for (const account of accounts) {
+    if (account.archived) continue;
+    if (isMoney(account)) money += accountBalance(account, txs);
+    else if (account.type === 'card') unpaid += cardUnpaid(account, txs);
+  }
+  return { money, unpaid, net: money - unpaid };
+}
+
 export interface CardStatement {
   cardId: string;
   /** 締め日 */
