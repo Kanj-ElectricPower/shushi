@@ -446,28 +446,6 @@ a.row:hover .row-chevron {
   font-variant-numeric: tabular-nums;
 }
 
-.summary-ratio {
-  display: flex;
-  height: 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--surface-subtle);
-  margin-top: 12px;
-  gap: 2px;
-}
-
-.summary-ratio-income {
-  background: var(--income);
-  border-radius: 999px;
-  transition: width 0.25s ease;
-}
-
-.summary-ratio-expense {
-  background: var(--expense);
-  border-radius: 999px;
-  transition: width 0.25s ease;
-}
-
 .headline {
   display: flex;
   align-items: baseline;

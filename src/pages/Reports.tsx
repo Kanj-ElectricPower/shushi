@@ -211,9 +211,6 @@ export function Reports() {
   const [month, setMonth] = useState(monthOf(today()));
   const [view, setView] = useState<'month' | 'year'>('month');
   const summary = monthSummary(data.transactions, data.incomeSources, month);
-  const flowTotal = summary.income + summary.expense;
-  const incomePct = flowTotal > 0 ? Math.round((summary.income / flowTotal) * 100) : 0;
-  const expensePct = flowTotal > 0 ? 100 - incomePct : 0;
   const trend = Array.from({ length: 12 }, (_, i) => addMonths(month, i - 11)).map((m) => {
     const s = monthSummary(data.transactions, data.incomeSources, m);
     return { month: `${Number(m.slice(5))}月`, 収入: s.income, 支出: s.expense };
@@ -268,12 +265,6 @@ export function Reports() {
                 <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
               </div>
             </div>
-            {flowTotal > 0 && (
-              <div className="summary-ratio" aria-hidden="true">
-                {incomePct > 0 && <div className="summary-ratio-income" style={{ width: `${incomePct}%` }} />}
-                {expensePct > 0 && <div className="summary-ratio-expense" style={{ width: `${expensePct}%` }} />}
-              </div>
-            )}
             <p className="sub" style={{ margin: '10px 0 0' }}>
               振替(カード引落・チャージ・NISA積立)と立替分は含みません。
             </p>

@@ -160,10 +160,6 @@ export function Home() {
     }
   };
 
-  const flowTotal = summary.income + summary.expense;
-  const incomePct = flowTotal > 0 ? Math.round((summary.income / flowTotal) * 100) : 0;
-  const expensePct = flowTotal > 0 ? 100 - incomePct : 0;
-
   return (
     <>
       <div className="page-header">
@@ -206,12 +202,6 @@ export function Home() {
                 <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
               </div>
             </div>
-            {flowTotal > 0 && (
-              <div className="summary-ratio" aria-hidden="true">
-                {incomePct > 0 && <div className="summary-ratio-income" style={{ width: `${incomePct}%` }} />}
-                {expensePct > 0 && <div className="summary-ratio-expense" style={{ width: `${expensePct}%` }} />}
-              </div>
-            )}
             {(summary.adjustment !== 0 || summary.reimbursementDiff !== 0) && (
               <div className="sub" style={{ marginTop: 10 }}>
                 収支には{summary.adjustment !== 0 && ` 不明金 ${signedYen(summary.adjustment)}`}
