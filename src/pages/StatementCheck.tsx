@@ -243,7 +243,15 @@ export function StatementCheckSection() {
   const rememberLayout = (layout: string, accountId: string) => store(LAYOUTS_KEY, JSON.stringify({ ...readLayouts(), [layout]: accountId }));
 
   const addFile = (name: string, result: StatementFileResult, accountId: string, remembered: boolean) => {
-    const entry: ImportedStatementFile = { id: newId(), name, accountId, layout: result.layout, importedAt: Date.now(), rows: result.rows };
+    const entry: ImportedStatementFile = {
+      id: newId(),
+      name,
+      accountId,
+      layout: result.layout,
+      importedAt: Date.now(),
+      rows: result.rows,
+      ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+    };
     // 同じ明細のファイルを読み直したときは置き換える
     saveFiles([...files.filter((f) => !sameFileRows(f.rows, result.rows)), entry].slice(-MAX_FILES));
     rememberLayout(result.layout, accountId);
@@ -253,6 +261,11 @@ export function StatementCheckSection() {
       `「${name}」を${accountName(accountId)}の明細として読み込みました(${result.rows.length}件)。${remembered ? '口座は「読み込んだ明細ファイル」で変えられます。' : ''}`,
     );
   };
+
+  const isPdfFile = (file: File, bytes: Uint8Array) =>
+    file.name.toLowerCase().endsWith('.pdf') ||
+    file.type === 'application/pdf' ||
+    (bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d);
 
   const readFileList = async (list: FileList | File[]) => {
     const incoming = Array.from(list);
@@ -265,7 +278,14 @@ export function StatementCheckSection() {
     let lastAdded: { name: string; accountId: string; rows: number } | undefined;
 
     for (const file of incoming) {
-      const result = readStatementCsv(decodeStatementFile(await file.arrayBuffer()), todayDate);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let result: StatementFileResult | StatementFileError;
+      if (isPdfFile(file, bytes)) {
+        const { readSuicaPdf } = await import('../domain/suicaPdf');
+        result = await readSuicaPdf(bytes, todayDate);
+      } else {
+        result = readStatementCsv(decodeStatementFile(bytes), todayDate);
+      }
       if ('error' in result) {
         if (addedCount > 0) saveFiles(current);
         setFileError({ name: file.name, error: result });
@@ -280,6 +300,7 @@ export function StatementCheckSection() {
           layout: result.layout,
           importedAt: Date.now(),
           rows: result.rows,
+          ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
         };
         current = [...current.filter((f) => !sameFileRows(f.rows, result.rows)), entry].slice(-MAX_FILES);
         addedCount += 1;
@@ -553,13 +574,13 @@ export function StatementCheckSection() {
       </details>
 
       <p className="sub">
-        自動取り込みされたカード利用通知のほか、貼り付けたテキストやカード会社の明細ファイル(CSV)をこの端末の中で記録と突き合わせて、記録漏れの候補を出します。明細ファイルや記録の内容は外に送信しません。
+        自動取り込みされたカード利用通知のほか、貼り付けたテキストや明細ファイル（カードのCSV・SuicaのPDF）をこの端末の中で記録と突き合わせて、記録漏れの候補を出します。明細ファイルや記録の内容は外に送信しません。
       </p>
       {!text && files.length === 0 && autoRows.length === 0 && (
         <ol className="sub steps">
           <li>カード利用通知の自動取り込みが届くのを待つか、明細のテキストを用意する</li>
           <li>テキストがあれば下の欄に貼り付ける</li>
-          <li>カードの明細のCSVは「明細ファイルを読み込む」から選ぶ</li>
+          <li>カードの明細CSVやSuicaの明細PDFは「明細ファイルを読み込む」から選ぶ</li>
         </ol>
       )}
       <Field label="明細テキストの貼り付け">
@@ -581,7 +602,7 @@ export function StatementCheckSection() {
       <input
         ref={fileInput}
         type="file"
-        accept=".csv,text/*,application/vnd.ms-excel"
+        accept=".csv,.pdf,text/*,application/vnd.ms-excel,application/pdf"
         multiple
         hidden
         onChange={(e) => {
@@ -613,15 +634,28 @@ export function StatementCheckSection() {
           if (dropped.length > 0) void run(() => readFileList(dropped));
         }}
       >
-        明細 CSV ファイルをここにドラッグ＆ドロップ（またはクリックして選択・端末内だけで読み込みます）
+        明細ファイル（CSV・Suica PDF）をここにドラッグ＆ドロップ（またはクリックして選択・端末内だけで読み込みます）
       </div>
 
       {pendingFile && (
         <div className="card" style={{ marginTop: 12 }}>
           <strong>「{pendingFile.name}」はどの口座の明細ですか？</strong>
           <p className="sub">
-            {describeFile(pendingFile.result.rows)}。読み取った列: {describeColumns(pendingFile.result.columns)}。同じ形のファイルは、次から自動でこの口座の明細として読み込みます。
+            {describeFile(pendingFile.result.rows)}。
+            {pendingFile.result.formatLabel
+              ? `形式: ${pendingFile.result.formatLabel}`
+              : `読み取った列: ${describeColumns(pendingFile.result.columns)}`}
+            。同じ形のファイルは、次から自動でこの口座の明細として読み込みます。
           </p>
+          {pendingFile.result.warnings && pendingFile.result.warnings.length > 0 && (
+            <div className="notice" style={{ marginBottom: 8 }}>
+              <ul className="plainlist">
+                {pendingFile.result.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <Field label="口座">
             <Select value="" onChange={(v) => v && addFile(pendingFile.name, pendingFile.result, v, false)} options={importable} />
           </Field>
@@ -651,6 +685,15 @@ export function StatementCheckSection() {
               <div className="sub">
                 {f.name}: {describeFile(f.rows)}
               </div>
+              {f.warnings && f.warnings.length > 0 && (
+                <div className="notice" style={{ margin: '6px 0' }}>
+                  <ul className="plainlist">
+                    {f.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="grid2">
                 <Select
                   value={data.accounts.some((a) => a.id === f.accountId) ? f.accountId : ''}

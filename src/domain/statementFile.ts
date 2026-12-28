@@ -13,7 +13,7 @@ export interface FileStatementRow {
   date: string;
   /** 金額(正の値) */
   amount: number;
-  type: Extract<RowType, 'use' | 'refund'>;
+  type: Extract<RowType, 'use' | 'refund' | 'charge'>;
   description: string;
 }
 
@@ -30,6 +30,10 @@ export interface StatementFileResult {
   /** 見出しの並び。同じ形のファイルは同じ口座の明細として覚える */
   layout: string;
   columns: StatementFileColumns;
+  /** PDFなど特殊な書式の概要表示（指定時は columns の代わりに表示） */
+  formatLabel?: string;
+  /** 推測せず除外した行や件数不一致などの注意メッセージ */
+  warnings?: string[];
 }
 
 export interface StatementFileError {
@@ -46,6 +50,7 @@ export interface ImportedStatementFile {
   layout: string;
   importedAt: number;
   rows: FileStatementRow[];
+  warnings?: string[];
 }
 
 /** 1つのファイルから読む明細の上限(行番号の幅に収める) */
