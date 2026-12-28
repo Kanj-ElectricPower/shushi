@@ -872,6 +872,50 @@ export async function setPendingStatementStatus(
   await commitWrite(updateDoc(doc(firestore, 'users', uid, 'pendingStatements', id), patch), OperationType.UPDATE, path);
 }
 
+/**
+ * 記録漏れ候補を一括で記録へ登録する。
+ * 自動取り込み由来の候補は削除せず、状態だけを confirmed（resolvedTxId 付き）へ更新する。
+ * Firestore の1バッチ上限(500操作)を超えないよう分割してコミットする。
+ */
+export async function saveBulkApprovedTxs(
+  entries: { tx: Tx; pendingStatementIds?: string[] }[],
+): Promise<void> {
+  if (entries.length === 0) return;
+  const uid = requireUid();
+  const { firestore } = getLoadedFirebaseClient();
+  const MAX_OPS_PER_BATCH = 400;
+  const now = Date.now();
+
+  let batch = writeBatch(firestore);
+  let ops = 0;
+
+  const flush = async () => {
+    if (ops === 0) return;
+    await commitWrite(batch.commit(), OperationType.WRITE, `users/${uid}/transactions`);
+    batch = writeBatch(firestore);
+    ops = 0;
+  };
+
+  for (const entry of entries) {
+    const psIds = entry.pendingStatementIds ?? [];
+    const needed = 1 + psIds.length;
+    if (ops + needed > MAX_OPS_PER_BATCH) {
+      await flush();
+    }
+    batch.set(userDoc(uid, 'transactions', entry.tx.id), serializeForSet(entry.tx));
+    ops += 1;
+    for (const psId of psIds) {
+      batch.update(doc(firestore, 'users', uid, 'pendingStatements', psId), {
+        status: 'confirmed',
+        resolvedTxId: entry.tx.id,
+        updatedAt: now,
+      });
+      ops += 1;
+    }
+  }
+  await flush();
+}
+
 /** 振替候補とみなす利用先キーワード一覧を保存する。 */
 export async function saveTransferKeywords(keywords: string[]): Promise<void> {
   const uid = requireUid();

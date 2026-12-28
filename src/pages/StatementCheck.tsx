@@ -7,6 +7,7 @@ import {
   dismissUnparsedHashes,
   newId,
   removeStatementIgnored,
+  saveBulkApprovedTxs,
   saveTransferKeywords,
   setPendingStatementStatus,
   useIngestMeta,
@@ -33,6 +34,12 @@ import {
   refundCandidates,
   type RowResult,
 } from '../domain/statement';
+import {
+  buildBulkCommitEntries,
+  evaluateBulkApproval,
+  summarizeBulkApproval,
+  type BulkApprovalItem,
+} from '../domain/statementBulk';
 import {
   decodeStatementFile,
   fileRange,
@@ -168,6 +175,8 @@ export function StatementCheckSection() {
   const [fileError, setFileError] = useState<{ name: string; error: StatementFileError }>();
   const [dragging, setDragging] = useState(false);
   const [keywordInput, setKeywordInput] = useState('');
+  const [selectedLines, setSelectedLines] = useState<Set<number>>(() => new Set());
+  const [confirmingBulk, setConfirmingBulk] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const parsedText = useMemo(() => parseStatement(text), [text]);
   const autoRows = useMemo(
@@ -198,6 +207,52 @@ export function StatementCheckSection() {
   const ignored = rowsWith('ignored');
   const beforeStart = rowsWith('beforeStart');
   const unmappedRows = rowsWith('unmapped');
+
+  const bulkMap = new Map<number, BulkApprovalItem>();
+  const bulkEligible: BulkApprovalItem[] = [];
+  const bulkCtx = { accounts: data.accounts, categories: data.categories, txs: data.transactions };
+  for (const r of missing) {
+    const item = evaluateBulkApproval(r, result.rows, bulkCtx);
+    if (item) {
+      bulkMap.set(r.row.line, item);
+      bulkEligible.push(item);
+    }
+  }
+  const selectedBulkItems = bulkEligible.filter((item) => selectedLines.has(item.row.row.line));
+  const allBulkSelected = bulkEligible.length > 0 && selectedBulkItems.length === bulkEligible.length;
+
+  const toggleBulkLine = (line: number) => {
+    setConfirmingBulk(false);
+    setSelectedLines((prev) => {
+      const next = new Set(prev);
+      if (next.has(line)) next.delete(line);
+      else next.add(line);
+      return next;
+    });
+  };
+
+  const toggleAllBulk = () => {
+    setConfirmingBulk(false);
+    if (allBulkSelected) {
+      setSelectedLines(new Set());
+    } else {
+      setSelectedLines(new Set(bulkEligible.map((item) => item.row.row.line)));
+    }
+  };
+
+  const commitBulkApproval = async () => {
+    if (selectedBulkItems.length === 0) return;
+    const { entries, mergedPairs } = buildBulkCommitEntries(selectedBulkItems, newId, Date.now());
+    await saveBulkApprovedTxs(entries);
+    markStatementCheck();
+    setSelectedLines(new Set());
+    setConfirmingBulk(false);
+    toast(
+      mergedPairs > 0
+        ? `${entries.length}件を登録しました（振替とチャージの重複 ${mergedPairs}組を統合）`
+        : `${entries.length}件を登録しました`,
+    );
+  };
 
   // 貼り付け・自動取り込みの支払元のうち、どの口座か決まっていないもの(明細ファイルは読み込むときに口座を選ぶ)
   const labels = [
@@ -814,67 +869,146 @@ export function StatementCheckSection() {
           {missing.length === 0 ? (
             <p className="muted">{result.rows.length > 0 ? '記録漏れの候補はありません。' : '突き合わせる明細がありません。'}</p>
           ) : (
-            <div className="card flush">
-              {missing.map((r) => {
-                const refunds = refundLine === r.row.line ? refundCandidates(r, data.transactions) : [];
-                return (
-                  <div className="row" key={r.row.line}>
-                    <div className="main">
-                      <RowHead r={r} />
-                      <div className="sub">{accountName(r.accountId)}</div>
-                      {r.pending && (
-                        <div className="sub">
-                          未確定の定期予定「{r.pending.name}」({formatDate(r.pending.date)})と合います。
-                        </div>
-                      )}
-                      {r.similar.map((s) => {
-                        const t = txById.get(s.txId);
-                        return (
-                          t && (
-                            <button type="button" key={s.txId} className="linkbtn" onClick={() => navigate(`/entry/${t.id}`)}>
-                              {s.reason === 'otherAccount' ? '別の支払元で記録した?' : '金額の違う記録?'} {describeTx(t)} ›
-                            </button>
-                          )
-                        );
-                      })}
-                      <div className="actions" style={{ marginTop: 6 }}>
-                        {r.pending && (
-                          <button type="button" className="btn small primary" onClick={() => confirmPending(r)}>
-                            予定を確定
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className={`btn small${r.pending ? '' : ' primary'}`}
-                          aria-expanded={r.row.type === 'refund' ? refundLine === r.row.line : undefined}
-                          onClick={() => record(r)}
-                        >
-                          {r.row.type === 'refund' ? '返金を記録' : '記録する'}
-                        </button>
-                        <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => ignore(r))}>
-                          無視
-                        </button>
-                      </div>
-                      {refundLine === r.row.line && (
-                        <div style={{ marginTop: 8 }}>
-                          <div className="sub">どの支出の返金ですか？(返金できる残りが {yen(r.row.amount)} 以上の支出)</div>
-                          {refunds.length === 0 && (
-                            <p className="muted">この支払元に、返金できる支出が見つかりません。元の支出を先に記録してください。</p>
-                          )}
-                          {refunds.map((t) => (
-                            <button type="button" key={t.id} className="linkbtn" onClick={() => recordRefund(r, t)}>
-                              {formatDate(t.date)} {nameOf(data.categories, t.categoryId)}
-                              {t.memo ? ` ${t.memo}` : ''} 残り{yen(refundableAmount(data.transactions, t))} ›
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <Amount value={r.effect} />
+            <>
+              {bulkEligible.length > 0 && (
+                <div className="card" style={{ marginBottom: 12 }}>
+                  <div className="sub">
+                    一括承認できる候補: {bulkEligible.length}件（カテゴリや移動先が自動で決まっている候補のみ。似た記録あり・速報・定期予定は対象外）
                   </div>
-                );
-              })}
-            </div>
+                  <div className="actions" style={{ marginTop: 8 }}>
+                    <button type="button" className="btn small" disabled={busy} onClick={toggleAllBulk}>
+                      {allBulkSelected ? '選択を解除' : `対象 ${bulkEligible.length}件をすべて選択`}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small primary"
+                      disabled={busy || selectedBulkItems.length === 0}
+                      onClick={() => setConfirmingBulk(true)}
+                    >
+                      選んだ {selectedBulkItems.length}件を一括登録
+                    </button>
+                  </div>
+                  {confirmingBulk && selectedBulkItems.length > 0 && (() => {
+                    const preview = buildBulkCommitEntries(selectedBulkItems, () => '', 0);
+                    const breakdown = summarizeBulkApproval(selectedBulkItems)
+                      .map((b) => `${b.label} ${b.count}件`)
+                      .join('、');
+                    return (
+                      <div className="notice" style={{ marginTop: 10 }}>
+                        <div>
+                          <strong>
+                            {preview.entries.length}件をまとめて記録に登録しますか？
+                          </strong>
+                        </div>
+                        <div className="sub" style={{ marginTop: 4 }}>
+                          内訳: {breakdown}
+                          {preview.mergedPairs > 0 && `（振替とチャージの重複 ${preview.mergedPairs}組は1件に統合）`}
+                        </div>
+                        <div className="actions" style={{ marginTop: 8 }}>
+                          <button
+                            type="button"
+                            className="btn small primary"
+                            disabled={busy}
+                            onClick={() => void run(commitBulkApproval)}
+                          >
+                            確定して登録する
+                          </button>
+                          <button type="button" className="btn small" disabled={busy} onClick={() => setConfirmingBulk(false)}>
+                            やめる
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+              <div className="card flush">
+                {missing.map((r) => {
+                  const refunds = refundLine === r.row.line ? refundCandidates(r, data.transactions) : [];
+                  const bulkItem = bulkMap.get(r.row.line);
+                  const checked = bulkItem ? selectedLines.has(r.row.line) : false;
+                  return (
+                    <div className="row" key={r.row.line} style={{ alignItems: 'flex-start' }}>
+                      {bulkItem && (
+                        <label
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            paddingTop: 2,
+                            paddingRight: 8,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={busy}
+                            aria-label={`${formatDate(r.row.date)} ${r.row.description || r.row.label} を一括登録の対象に選ぶ`}
+                            onChange={() => toggleBulkLine(r.row.line)}
+                            style={{ width: 20, height: 20, margin: 0 }}
+                          />
+                        </label>
+                      )}
+                      <div className="main">
+                        <RowHead r={r} />
+                        <div className="sub">
+                          {accountName(r.accountId)}
+                          {bulkItem && `・一括登録先: ${bulkItem.summaryLabel}`}
+                        </div>
+                        {r.pending && (
+                          <div className="sub">
+                            未確定の定期予定「{r.pending.name}」({formatDate(r.pending.date)})と合います。
+                          </div>
+                        )}
+                        {r.similar.map((s) => {
+                          const t = txById.get(s.txId);
+                          return (
+                            t && (
+                              <button type="button" key={s.txId} className="linkbtn" onClick={() => navigate(`/entry/${t.id}`)}>
+                                {s.reason === 'otherAccount' ? '別の支払元で記録した?' : '金額の違う記録?'} {describeTx(t)} ›
+                              </button>
+                            )
+                          );
+                        })}
+                        <div className="actions" style={{ marginTop: 6 }}>
+                          {r.pending && (
+                            <button type="button" className="btn small primary" onClick={() => confirmPending(r)}>
+                              予定を確定
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`btn small${r.pending ? '' : ' primary'}`}
+                            aria-expanded={r.row.type === 'refund' ? refundLine === r.row.line : undefined}
+                            onClick={() => record(r)}
+                          >
+                            {r.row.type === 'refund' ? '返金を記録' : '記録する'}
+                          </button>
+                          <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => ignore(r))}>
+                            無視
+                          </button>
+                        </div>
+                        {refundLine === r.row.line && (
+                          <div style={{ marginTop: 8 }}>
+                            <div className="sub">どの支出の返金ですか？(返金できる残りが {yen(r.row.amount)} 以上の支出)</div>
+                            {refunds.length === 0 && (
+                              <p className="muted">この支払元に、返金できる支出が見つかりません。元の支出を先に記録してください。</p>
+                            )}
+                            {refunds.map((t) => (
+                              <button type="button" key={t.id} className="linkbtn" onClick={() => recordRefund(r, t)}>
+                                {formatDate(t.date)} {nameOf(data.categories, t.categoryId)}
+                                {t.memo ? ` ${t.memo}` : ''} 残り{yen(refundableAmount(data.transactions, t))} ›
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <Amount value={r.effect} />
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           )}
 
           {result.ranges
