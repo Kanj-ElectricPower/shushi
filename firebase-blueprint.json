@@ -161,12 +161,71 @@
         "_updatedBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "name", "amount", "basis", "order"]
+    },
+    "IngestMeta": {
+      "title": "IngestMeta",
+      "description": "Server-managed card notification ingestion status and unparsed email hashes",
+      "type": "object",
+      "properties": {
+        "lastReceivedAt": { "type": "number" },
+        "lastRunAt": { "type": "string", "maxLength": 64 },
+        "lastSummary": { "type": "object" },
+        "unparsedEvents": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["lastReceivedAt", "lastRunAt", "updatedAt"]
+    },
+    "UserPrefs": {
+      "title": "UserPrefs",
+      "description": "Owner-managed transfer keywords and dismissed unparsed notification hashes",
+      "type": "object",
+      "properties": {
+        "transferKeywords": { "type": "array", "maxItems": 100 },
+        "dismissedUnparsedHashes": { "type": "array", "maxItems": 300 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["transferKeywords", "dismissedUnparsedHashes", "updatedAt"]
+    },
+    "PendingStatement": {
+      "title": "PendingStatement",
+      "description": "Server-ingested card notification candidate awaiting owner confirmation (never deleted on confirm/ignore)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "cardKey": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "receivedDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["use", "refund"] },
+        "merchant": { "type": "string", "maxLength": 100 },
+        "stage": { "type": "string", "enum": ["preliminary", "confirmed"] },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "ignored"] },
+        "sourceKeys": { "type": "array" },
+        "preliminaryDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "mergedPreliminary": { "type": "boolean" },
+        "resolvedTxId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "cardKey", "date", "receivedDate", "amount", "type", "merchant", "stage", "status", "sourceKeys", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
-    "/users/{userId}/meta/{docId}": {
+    "/users/{userId}/meta/state": {
       "schema": "MetaState",
       "description": "Per-owner workspace metadata and initialization state"
+    },
+    "/users/{userId}/meta/ingest": {
+      "schema": "IngestMeta",
+      "description": "Server-managed card notification ingestion status (client read-only)"
+    },
+    "/users/{userId}/meta/prefs": {
+      "schema": "UserPrefs",
+      "description": "Owner-managed transfer keywords and dismissed unparsed hashes"
+    },
+    "/users/{userId}/pendingStatements/{itemId}": {
+      "schema": "PendingStatement",
+      "description": "Server-ingested card notification candidates (client may only update status/resolvedTxId/updatedAt)"
     },
     "/users/{userId}/accounts/{accountId}": {
       "schema": "Account",

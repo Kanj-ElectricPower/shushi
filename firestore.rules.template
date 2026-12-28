@@ -1,7 +1,10 @@
 rules_version = '2';
 
 // Assumed Data Model:
-// - /users/{userId}/meta/{docId} (docId == 'state'): schemaVersion (number, required), initialized (bool, required), updatedAt (number, required), lastImportAt (number, optional)
+// - /users/{userId}/meta/state: schemaVersion (number, required), initialized (bool, required), updatedAt (number, required), lastImportAt (number, optional)
+// - /users/{userId}/meta/ingest: server-written only (Admin SDK); owner client read-only (lastReceivedAt, lastRunAt, lastSummary, unparsedEvents, updatedAt)
+// - /users/{userId}/meta/prefs: transferKeywords (list <= 100), dismissedUnparsedHashes (list <= 300), updatedAt (number)
+// - /users/{userId}/pendingStatements/{itemId}: server-created via Admin SDK; owner client may only read and update status ('pending'|'confirmed'|'ignored'), optional resolvedTxId (string <= 128), and updatedAt (number); client create/delete denied to protect deduplication history
 // - /users/{userId}/accounts/{accountId}: id (string <= 128, immutable), name (string 1..100), type (enum), openingBalance (number), order (number), optional card/statement fields with strict nested map/type/size bounds, optional _updatedAt/_updatedBy
 // - /users/{userId}/transactions/{txId}: id (string <= 128, immutable), date (YYYY-MM-DD), kind (enum), amount (number), accountId (string <= 128), createdAt (number, immutable), optional detail fields with strict type/size bounds, optional _updatedAt/_updatedBy
 // - /users/{userId}/categories/{categoryId}: id (string <= 128, immutable), name (string 1..100), order (number), optional _updatedAt/_updatedBy
@@ -12,7 +15,9 @@ rules_version = '2';
 // - /users/{userId}/incomeWalls/{wallId}: id (string <= 128, immutable), name (string 1..100), amount (number > 0), basis (enum), order (number), optional _updatedAt/_updatedBy
 //
 // Access Matrix:
-// - Single-owner personal finance app: ONLY the single verified Google account matching '__ALLOWED_EMAIL__' AND request.auth.uid == userId may get, list, create, update, or delete under /users/{userId}/* subcollections.
+// - Single-owner personal finance app: ONLY the single verified Google account matching '__ALLOWED_EMAIL__' AND request.auth.uid == userId may access /users/{userId}/* subcollections.
+// - /users/{userId}/meta/ingest is client read-only (writes denied for all clients; written only by trusted backend ingest endpoint).
+// - /users/{userId}/pendingStatements/{itemId} allows owner get/list and strictly scoped status updates only; client create/delete are denied.
 // - All other signed-in accounts and unauthenticated callers are denied everywhere.
 // - /users/{userId} root doc and all other paths are denied by default.
 
@@ -120,6 +125,25 @@ service cloud.firestore {
         && data.initialized is bool
         && data.updatedAt is number
         && isOptionalNumber(data, 'lastImportAt');
+    }
+
+    function isValidUserPrefs(data) {
+      return hasRequiredFields(data, ['transferKeywords', 'dismissedUnparsedHashes', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['transferKeywords', 'dismissedUnparsedHashes', 'updatedAt'])
+        && data.transferKeywords is list
+        && data.transferKeywords.size() <= 100
+        && data.dismissedUnparsedHashes is list
+        && data.dismissedUnparsedHashes.size() <= 300
+        && data.updatedAt is number;
+    }
+
+    function isValidPendingStatementClientUpdate() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return affected.hasOnly(['status', 'resolvedTxId', 'updatedAt'])
+        && affected.size() >= 1
+        && request.resource.data.status in ['pending', 'confirmed', 'ignored']
+        && request.resource.data.updatedAt is number
+        && isOptionalString(request.resource.data, 'resolvedTxId', 128);
     }
 
     function isValidAccount(data, accountId) {
@@ -260,10 +284,29 @@ service cloud.firestore {
     match /users/{userId} {
       allow read, write: if false;
 
-      match /meta/{docId} {
-        allow get, list: if isAllowedOwner(userId) && docId == 'state';
-        allow create, update: if isAllowedOwner(userId) && docId == 'state' && isValidMetaState(request.resource.data);
-        allow delete: if isAllowedOwner(userId) && docId == 'state';
+      match /meta/state {
+        allow get: if isAllowedOwner(userId);
+        allow list: if false;
+        allow create, update: if isAllowedOwner(userId) && isValidMetaState(request.resource.data);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /meta/ingest {
+        allow get: if isAllowedOwner(userId);
+        allow list, create, update, delete: if false;
+      }
+
+      match /meta/prefs {
+        allow get: if isAllowedOwner(userId);
+        allow list: if false;
+        allow create, update: if isAllowedOwner(userId) && isValidUserPrefs(request.resource.data);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /pendingStatements/{itemId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create, delete: if false;
+        allow update: if isAllowedOwner(userId) && isValidPendingStatementClientUpdate();
       }
 
       match /accounts/{accountId} {

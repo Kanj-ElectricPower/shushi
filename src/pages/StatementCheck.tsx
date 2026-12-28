@@ -1,9 +1,25 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Field, Select, markStatementCheck, nameOf, signedYen, toast, useBusy, useData, yen } from '../components/ui';
-import { addStatementIgnored, db, newId, removeStatementIgnored } from '../db/schema';
+import {
+  addStatementIgnored,
+  db,
+  dismissUnparsedHashes,
+  newId,
+  removeStatementIgnored,
+  saveTransferKeywords,
+  setPendingStatementStatus,
+  useIngestMeta,
+  usePendingStatements,
+  useUserPrefs,
+} from '../db/schema';
 import { txEffect } from '../domain/balance';
 import { addDays, formatDate, today } from '../domain/dates';
+import {
+  activeUnparsedEvents,
+  isIngestStale,
+  pendingStatementsToRows,
+} from '../domain/pendingStatement';
 import { pendingItems } from '../domain/recurring';
 import {
   ROW_TYPE_LABEL,
@@ -35,19 +51,29 @@ import type { EntryState } from './Entry';
 import { txTitle } from './History';
 
 /*
- * 記録漏れチェックの画面。Claude が明細を読み取って出力したテキストを貼り付けてもらい、
- * この端末の中で記録と突き合わせる。カード会社の明細ファイル(CSV)は、この端末の中で直接読む。
+ * 記録漏れチェックの画面。自動取り込みしたカード利用通知、貼り付けたテキスト、
+ * カード会社の明細ファイル(CSV)をこの端末の中で記録と突き合わせる。
  * 貼り付けたテキストと読み込んだファイルは、記録を入力して戻ってきたときのために端末に覚えておく。
  */
 
 const TEXT_KEY = 'statementCheckText';
 const START_KEY = 'statementCheckStart';
-/** 無視した明細の覚えは、この日数より前の明細の分を捨てる(Claude が出すのは直近の明細だけなので) */
+/** 無視した明細の覚えは、この日数より前の明細の分を捨てる */
 const IGNORE_KEEP_DAYS = 400;
 const FILES_KEY = 'statementCheckFiles';
 const LAYOUTS_KEY = 'statementCheckFileLayouts';
 /** 覚えておく明細ファイルの数(古いものから外す) */
 const MAX_FILES = 12;
+
+function formatDateTime(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const mo = d.getMonth() + 1;
+  const day = d.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}/${mo}/${day} ${hh}:${mm}`;
+}
 
 function readStored(key: string): string {
   try {
@@ -108,14 +134,29 @@ function RowHead({ r }: { r: RowResult }) {
       <div className="title">
         {formatDate(r.row.date)} {r.row.label}
         <span className="badge">{ROW_TYPE_LABEL[r.row.type]}</span>
+        {r.row.stage === 'preliminary' && <span className="badge">速報</span>}
+        {r.row.stalePreliminary && <span className="badge">取消か金額変更の可能性</span>}
       </div>
-      <div className="sub title">{r.row.description || '(内容の記載なし)'}</div>
+      <div className="sub title">
+        {r.row.description || (r.row.stage === 'preliminary' ? '(店名は確報で反映されます)' : '(内容の記載なし)')}
+      </div>
+      {r.row.receivedDate && r.row.type === 'refund' && (
+        <div className="sub">
+          受信日 {formatDate(r.row.receivedDate)}・元の利用日 {formatDate(r.row.date)}
+        </div>
+      )}
+      {r.row.preliminaryDate && r.row.preliminaryDate !== r.row.date && (
+        <div className="sub">速報時の利用日 {formatDate(r.row.preliminaryDate)}</div>
+      )}
     </>
   );
 }
 
 export function StatementCheckSection() {
   const data = useData();
+  const pendingStatements = usePendingStatements();
+  const ingestMeta = useIngestMeta();
+  const prefs = useUserPrefs();
   const navigate = useNavigate();
   const { busy, run } = useBusy();
   const todayDate = today();
@@ -126,11 +167,16 @@ export function StatementCheckSection() {
   const [pendingFile, setPendingFile] = useState<{ name: string; result: StatementFileResult }>();
   const [fileError, setFileError] = useState<{ name: string; error: StatementFileError }>();
   const [dragging, setDragging] = useState(false);
+  const [keywordInput, setKeywordInput] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const parsedText = useMemo(() => parseStatement(text), [text]);
+  const autoRows = useMemo(
+    () => pendingStatementsToRows(pendingStatements, prefs.transferKeywords, todayDate),
+    [pendingStatements, prefs.transferKeywords, todayDate],
+  );
   const parsed = useMemo(
-    () => ({ ...parsedText, rows: [...parsedText.rows, ...importedRows(files, data.accounts)] }),
-    [parsedText, files, data.accounts],
+    () => ({ ...parsedText, rows: [...parsedText.rows, ...autoRows, ...importedRows(files, data.accounts)] }),
+    [parsedText, autoRows, files, data.accounts],
   );
   const startDate = startOverride || defaultStartDate(data.transactions, todayDate);
   const result = checkStatement(parsed, {
@@ -139,6 +185,11 @@ export function StatementCheckSection() {
     startDate,
     pending: pendingItems(data.recurrings, data.accounts, data.transactions, todayDate),
   });
+  const ingestStale = isIngestStale(ingestMeta?.lastReceivedAt, Date.now());
+  const unparsedList = useMemo(
+    () => activeUnparsedEvents(ingestMeta, prefs.dismissedUnparsedHashes),
+    [ingestMeta, prefs.dismissedUnparsedHashes],
+  );
   const txById = new Map(data.transactions.map((t) => [t.id, t]));
   const accountName = (id?: string) => nameOf(data.accounts, id);
   const rowsWith = (status: RowResult['status']) => result.rows.filter((r) => r.status === status);
@@ -148,9 +199,11 @@ export function StatementCheckSection() {
   const beforeStart = rowsWith('beforeStart');
   const unmappedRows = rowsWith('unmapped');
 
-  // 貼り付けた明細の支払元のうち、どの口座か決まっていないもの(明細ファイルは読み込むときに口座を選ぶ)
+  // 貼り付け・自動取り込みの支払元のうち、どの口座か決まっていないもの(明細ファイルは読み込むときに口座を選ぶ)
   const labels = [
-    ...new Map([...parsedText.rows, ...parsedText.ranges, ...parsedText.balances].map((x) => [normalizeLabel(x.label), x.label])).values(),
+    ...new Map(
+      [...parsedText.rows, ...autoRows, ...parsedText.ranges, ...parsedText.balances].map((x) => [normalizeLabel(x.label), x.label]),
+    ).values(),
   ];
   const unmapped = labels.filter((l) => !accountForLabel(l, data.accounts));
   const labeled = data.accounts.filter((a) => a.statementLabel);
@@ -270,6 +323,11 @@ export function StatementCheckSection() {
   };
 
   const ignore = async (r: RowResult) => {
+    if (r.row.pendingStatementId) {
+      await setPendingStatementStatus(r.row.pendingStatementId, 'ignored');
+      toast('無視しました。下の「無視した明細」から戻せます。');
+      return;
+    }
     const account = data.accounts.find((a) => a.id === r.accountId);
     if (!account) return;
     const cutoff = addDays(todayDate, -IGNORE_KEEP_DAYS);
@@ -284,16 +342,49 @@ export function StatementCheckSection() {
   };
 
   const unignore = async (r: RowResult) => {
+    if (r.row.pendingStatementId) {
+      await setPendingStatementStatus(r.row.pendingStatementId, 'pending');
+      return;
+    }
     const account = data.accounts.find((a) => a.id === r.accountId);
     if (!account) return;
     await removeStatementIgnored(account.id, r.key);
   };
 
-  const hintOf = (r: RowResult) =>
-    `明細: ${r.row.label} ${formatDate(r.row.date)} ${yen(r.row.amount)}(${ROW_TYPE_LABEL[r.row.type]})${r.row.description ? ` ${r.row.description}` : ''}`;
+  const addTransferKeyword = async () => {
+    const trimmed = keywordInput.trim();
+    if (!trimmed) return;
+    if (prefs.transferKeywords.some((k) => normalizeLabel(k) === normalizeLabel(trimmed))) {
+      setKeywordInput('');
+      return;
+    }
+    await saveTransferKeywords([...prefs.transferKeywords, trimmed]);
+    setKeywordInput('');
+    toast(`振替の判定語に「${trimmed}」を追加しました`);
+  };
+
+  const removeTransferKeyword = async (kw: string) => {
+    await saveTransferKeywords(prefs.transferKeywords.filter((k) => k !== kw));
+    toast(`「${kw}」を外しました`);
+  };
+
+  const hintOf = (r: RowResult) => {
+    const dateText =
+      r.row.type === 'refund' && r.row.receivedDate
+        ? `受信日 ${formatDate(r.row.receivedDate)}（元の利用日 ${formatDate(r.row.date)}）`
+        : formatDate(r.row.date);
+    return `明細: ${r.row.label} ${dateText} ${yen(r.row.amount)}(${ROW_TYPE_LABEL[r.row.type]})${r.row.description ? ` ${r.row.description}` : ''}`;
+  };
 
   const open = (initial: Partial<Tx>, title: string, r: RowResult) =>
-    navigate('/entry', { state: { initial, title, hint: hintOf(r) } satisfies EntryState });
+    navigate('/entry', {
+      state: {
+        initial,
+        title,
+        hint: hintOf(r),
+        pendingStatementId: r.row.pendingStatementId,
+      } satisfies EntryState,
+    });
 
   const record = (r: RowResult) => {
     const base = { date: r.row.date, amount: r.row.amount, memo: r.row.description || undefined };
@@ -329,7 +420,7 @@ export function StatementCheckSection() {
         categoryId: origin.categoryId,
         tagId: origin.tagId,
         amount: r.row.amount,
-        date: r.row.date,
+        date: r.row.receivedDate ?? r.row.date,
         // 最初は元の支出と同じ月から差し引く(返金の入力画面と同じ)
         useDate: bookedDate(origin),
       },
@@ -366,17 +457,112 @@ export function StatementCheckSection() {
 
   return (
     <>
+      {ingestStale && ingestMeta?.lastReceivedAt && (
+        <div className="notice" role="alert">
+          カード利用通知の自動取り込みが54時間以上届いていません（最終受信: {formatDateTime(ingestMeta.lastReceivedAt)}）。定期実行スクリプトの動作や権限を確認してください。
+        </div>
+      )}
+
+      {unparsedList.length > 0 && (
+        <div className="notice" role="alert">
+          <strong>読み取れなかった通知メールが {unparsedList.length} 件あります</strong>
+          <ul className="plainlist">
+            {unparsedList.map((u) => (
+              <li key={u.hash}>
+                {formatDate(u.receivedDate)} {u.cardKey}（
+                {u.reason === 'unknown_subject' ? '設定外の件名・件名変更の可能性' : '書式外のため推測せず除外'}）
+              </li>
+            ))}
+          </ul>
+          <div className="actions" style={{ marginTop: 6 }}>
+            <button
+              type="button"
+              className="btn small"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await dismissUnparsedHashes(unparsedList.map((u) => u.hash));
+                  toast('未読取の通知を確認済みにしました');
+                })
+              }
+            >
+              確認済みにする
+            </button>
+          </div>
+        </div>
+      )}
+
+      <details className="card flush fold">
+        <summary>
+          カード通知の自動取り込み
+          {ingestMeta?.lastReceivedAt ? `（最終受信 ${formatDateTime(ingestMeta.lastReceivedAt)}）` : '（未受信）'}
+        </summary>
+        <div style={{ padding: '8px 14px 12px' }}>
+          <div className="sub">
+            {ingestMeta?.lastReceivedAt
+              ? `最終受信: ${formatDateTime(ingestMeta.lastReceivedAt)}${
+                  ingestMeta.lastSummary
+                    ? `（新規 ${ingestMeta.lastSummary.addedCount}件・確報統合 ${ingestMeta.lastSummary.mergedCount}件・重複除外 ${ingestMeta.lastSummary.skippedCount}件）`
+                    : ''
+                }`
+              : '自動取り込みはまだ届いていません。毎日の通知が届くと、下の「記録漏れの候補」に自動で並びます。'}
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <div className="sub" style={{ marginBottom: 6 }}>
+              振替として扱う利用先の判定語（交通系ICへのチャージや証券積立など。利用先に含まれると支出ではなく「振替」の候補になります）
+            </div>
+            {prefs.transferKeywords.length > 0 ? (
+              <div className="chips" style={{ marginBottom: 8 }}>
+                {prefs.transferKeywords.map((kw) => (
+                  <button
+                    type="button"
+                    key={kw}
+                    className="chip"
+                    disabled={busy}
+                    onClick={() => void run(() => removeTransferKeyword(kw))}
+                    title="クリックして削除"
+                  >
+                    {kw} ×
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="muted" style={{ margin: '4px 0 8px' }}>
+                まだ登録されていません。
+              </p>
+            )}
+            <div className="actions" style={{ marginTop: 0 }}>
+              <input
+                value={keywordInput}
+                onChange={(e) => setKeywordInput(e.target.value)}
+                placeholder="例: チャージ、積立"
+                style={{ flex: 1, minHeight: 44, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 10 }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void run(addTransferKeyword);
+                  }
+                }}
+              />
+              <button type="button" className="btn small" disabled={busy || !keywordInput.trim()} onClick={() => void run(addTransferKeyword)}>
+                追加
+              </button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <p className="sub">
-        カードの利用通知メールや交通系ICの利用履歴をClaudeに読み取ってもらい、その出力を貼り付けると、記録と突き合わせて記録漏れの候補を出します。カード会社のサイトでダウンロードした明細のCSVも、そのまま読み込めます。突き合わせはこの端末の中だけで行い、記録の内容や明細ファイルは外に送信しません。
+        自動取り込みされたカード利用通知のほか、貼り付けたテキストやカード会社の明細ファイル(CSV)をこの端末の中で記録と突き合わせて、記録漏れの候補を出します。明細ファイルや記録の内容は外に送信しません。
       </p>
-      {!text && files.length === 0 && (
+      {!text && files.length === 0 && autoRows.length === 0 && (
         <ol className="sub steps">
-          <li>Claudeで「収支の記録漏れチェック」を頼む(SuicaのPDFや明細のスクショがあれば添付する)</li>
-          <li>出力されたテキストをコピーする</li>
-          <li>下の欄に貼り付ける(カードの明細のCSVは「明細ファイルを読み込む」から)</li>
+          <li>カード利用通知の自動取り込みが届くのを待つか、明細のテキストを用意する</li>
+          <li>テキストがあれば下の欄に貼り付ける</li>
+          <li>カードの明細のCSVは「明細ファイルを読み込む」から選ぶ</li>
         </ol>
       )}
-      <Field label="Claudeの出力">
+      <Field label="明細テキストの貼り付け">
         <textarea rows={5} value={text} onChange={(e) => changeText(e.target.value)} placeholder="ここに貼り付け" spellCheck={false} />
       </Field>
       <div className="actions" style={{ marginTop: 0 }}>
@@ -516,7 +702,7 @@ export function StatementCheckSection() {
               {unmappedRows.length > 0 && `・口座未設定 ${unmappedRows.length}`}
             </div>
             {result.duplicates > 0 && (
-              <div className="sub">貼り付けた明細と明細ファイルの両方にある{result.duplicates}件は、1件として数えています。</div>
+              <div className="sub">複数の取り込み元（自動取り込み・貼り付け・明細ファイル）に重なる{result.duplicates}件は、1件として数えています。</div>
             )}
             {result.ranges
               .filter((c) => c.accountId && c.txIds.length === 0)

@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import { createAuthMiddleware } from './server/auth.js';
+import { createIngestHandler, createScopedIngestStore } from './server/ingest.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(__dirname, 'dist');
@@ -24,10 +26,12 @@ function loadFirebasePublicConfig() {
 }
 
 const firebaseConfig = loadFirebasePublicConfig();
-if (getApps().length === 0) {
-  initializeApp(firebaseConfig.projectId ? { projectId: firebaseConfig.projectId } : {});
-}
-const adminAuth = getAuth();
+const adminApp =
+  getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig.projectId ? { projectId: firebaseConfig.projectId } : {});
+const adminAuth = getAuth(adminApp);
+const adminFirestore = firebaseConfig.firestoreDatabaseId
+  ? getFirestore(adminApp, firebaseConfig.firestoreDatabaseId)
+  : getFirestore(adminApp);
 
 const app = express();
 app.disable('x-powered-by');
@@ -64,6 +68,23 @@ app.get('/api/auth/verify', requireAllowedUser, (req, res) => {
     email: req.authUser.email,
   });
 });
+
+// 外部（GAS）からのカード通知受け取り口: 確認待ち明細の追加と受信メタ更新のみ許可
+const ingestHandler = createIngestHandler({
+  getStore: (ownerUid) => createScopedIngestStore(adminFirestore, ownerUid),
+});
+app.post(
+  '/api/ingest/card-notifications',
+  express.json({ limit: '64kb', strict: true }),
+  (err, _req, res, next) => {
+    if (err) {
+      res.status(400).json({ ok: false, error: 'invalid_json' });
+      return;
+    }
+    next();
+  },
+  ingestHandler,
+);
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'not_found' });

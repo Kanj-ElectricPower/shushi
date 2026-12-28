@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AmountInput } from '../components/AmountInput';
 import { Field, lastBackupAt, lastStatementCheckAt, parseAmount, signedYen, toast, useBusy, useData, yen } from '../components/ui';
@@ -9,12 +9,17 @@ import {
   removeAccountSkipped,
   removeRecurringSkipped,
   saveTx,
+  useIngestMeta,
+  usePendingStatements,
+  useUserPrefs,
 } from '../db/schema';
 import { accountBalance, cardUnpaid, effectiveBalance, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
 import { historyLink } from '../domain/history';
 import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
+import { activeUnparsedEvents, isIngestStale, pendingStatementsToRows } from '../domain/pendingStatement';
 import { isComplete, lastRecurringAmount, pendingItems, type PendingItem } from '../domain/recurring';
+import { checkStatement, defaultStartDate } from '../domain/statement';
 import { monthSummary, unsettledReimbursables } from '../domain/summary';
 import type { Tx } from '../domain/types';
 import type { EntryState } from './Entry';
@@ -25,6 +30,9 @@ const CHECK_REMIND_DAYS = 7;
 
 export function Home() {
   const data = useData();
+  const pendingStatements = usePendingStatements();
+  const ingestMeta = useIngestMeta();
+  const prefs = useUserPrefs();
   const navigate = useNavigate();
   const { busy, run } = useBusy();
   const todayDate = today();
@@ -51,6 +59,27 @@ export function Home() {
   const backupDue = backupBase !== undefined && data.transactions.length > 0 && Date.now() - backupBase > BACKUP_REMIND_DAYS * 86400000;
   const lastCheck = lastStatementCheckAt();
   const checkDue = lastCheck !== undefined && Date.now() - lastCheck > CHECK_REMIND_DAYS * 86400000;
+  const ingestStale = isIngestStale(ingestMeta?.lastReceivedAt, Date.now());
+  const unparsedCount = useMemo(
+    () => activeUnparsedEvents(ingestMeta, prefs.dismissedUnparsedHashes).length,
+    [ingestMeta, prefs.dismissedUnparsedHashes],
+  );
+  const autoPendingCount = useMemo(() => {
+    const autoRows = pendingStatementsToRows(pendingStatements, prefs.transferKeywords, todayDate);
+    if (autoRows.length === 0) return 0;
+    let startOverride = '';
+    try {
+      startOverride = localStorage.getItem('statementCheckStart') ?? '';
+    } catch {
+      startOverride = '';
+    }
+    const startDate = startOverride || defaultStartDate(data.transactions, todayDate);
+    const res = checkStatement(
+      { rows: autoRows, ranges: [], balances: [], errors: [] },
+      { accounts: data.accounts, txs: data.transactions, startDate, pending },
+    );
+    return res.rows.filter((r) => r.status === 'missing' || r.status === 'unmapped').length;
+  }, [pendingStatements, prefs.transferKeywords, todayDate, data.transactions, data.accounts, pending]);
 
   /** 毎月入力するポイント利用分。空欄は0、数でないか積立額を超えれば NaN。 */
   const enteredPoints = (item: PendingItem): number | undefined => {
@@ -163,6 +192,27 @@ export function Home() {
             </div>
           )}
 
+          {ingestStale && (
+            <div className="notice" role="alert">
+              カード利用通知の自動取り込みが54時間以上届いていません。
+              <Link to="/settings/check">記録漏れチェック</Link>で受信状況を確認してください。
+            </div>
+          )}
+
+          {unparsedCount > 0 && (
+            <div className="notice" role="alert">
+              読み取れなかったカード通知メールが {unparsedCount} 件あります。
+              <Link to="/settings/check">記録漏れチェック</Link>で確認してください。
+            </div>
+          )}
+
+          {autoPendingCount > 0 && (
+            <div className="notice">
+              自動取り込みの確認待ち明細が {autoPendingCount} 件あります。
+              <Link to="/settings/check">記録漏れチェック</Link>から内容を確認して記録できます。
+            </div>
+          )}
+
           {backupDue && (
             <div className="notice">
               {lastBackup ? `バックアップを${BACKUP_REMIND_DAYS}日以上書き出していません。` : 'まだバックアップを書き出していません。'}
@@ -172,8 +222,8 @@ export function Home() {
 
           {checkDue && (
             <div className="notice">
-              前回の記録漏れチェックから{CHECK_REMIND_DAYS}日以上たちました。Claudeにカード・Suicaの明細を読み取ってもらい、
-              <Link to="/settings/check">記録漏れチェック</Link>に貼り付けてください。
+              前回の記録漏れチェックから{CHECK_REMIND_DAYS}日以上たちました。
+              <Link to="/settings/check">記録漏れチェック</Link>で明細と突き合わせてください。
             </div>
           )}
 

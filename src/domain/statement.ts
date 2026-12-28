@@ -59,6 +59,18 @@ export interface StatementRow {
   accountId?: string;
   /** どこから読んだ明細か。貼り付けたテキストは undefined、明細ファイルはファイルごとの id */
   source?: string;
+  /** 自動取り込み明細の受信日（YYYY-MM-DD、日本時間） */
+  receivedDate?: string;
+  /** 自動取り込み明細のドキュメント ID */
+  pendingStatementId?: string;
+  /** 自動取り込み明細の段階（速報 / 確報） */
+  stage?: 'preliminary' | 'confirmed';
+  /** 速報と確報を統合した場合の速報時の利用日 */
+  preliminaryDate?: string;
+  /** 14日たっても確報が来ない速報かどうか */
+  stalePreliminary?: boolean;
+  /** 自動取り込み明細の現在状態 */
+  pendingStatus?: 'pending' | 'confirmed' | 'ignored';
 }
 
 export interface StatementRange {
@@ -377,7 +389,14 @@ export function checkStatement(parsed: ParsedStatement, opts: CheckOptions): Che
     const n = (counts.get(id) ?? 0) + 1;
     counts.set(id, n);
     const key = `${row.date}|${effect}|${n}`;
-    const status: RowStatus = row.date < startDate ? 'beforeStart' : account.statementIgnored?.includes(key) ? 'ignored' : 'missing';
+    const effectiveStartDate =
+      row.type === 'refund' && row.receivedDate && row.receivedDate > row.date ? row.receivedDate : row.date;
+    const status: RowStatus =
+      effectiveStartDate < startDate
+        ? 'beforeStart'
+        : row.pendingStatus === 'ignored' || account.statementIgnored?.includes(key)
+          ? 'ignored'
+          : 'missing';
     return { ...base, accountId: account.id, key, status };
   });
 

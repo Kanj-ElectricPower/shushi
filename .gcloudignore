@@ -18,6 +18,7 @@ coverage/
 /src/
 /scripts/
 /public/
+/gas/
 /server/*.test.ts
 /README.md
 /tsconfig.json

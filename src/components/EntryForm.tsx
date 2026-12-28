@@ -1,6 +1,14 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { DEVICE_ID, deleteTx, getDocMeta, newId, restoreDeletedTx, saveTx } from '../db/schema';
+import {
+  DEVICE_ID,
+  deleteTx,
+  getDocMeta,
+  newId,
+  restoreDeletedTx,
+  saveTx,
+  setPendingStatementStatus,
+} from '../db/schema';
 import { addDays, formatDate, today } from '../domain/dates';
 import { formatInvestMonth, investMonthOf, investSchedule, sourceCard } from '../domain/invest';
 import { bookedDate, refundableAmount, refundsOf, unsettledReimbursables } from '../domain/summary';
@@ -39,12 +47,14 @@ export interface EntryFormProps {
   initial?: Partial<Tx>;
   /** 立替精算の新規入力時に最初から選択する立替支出 ID */
   initialSettledIds?: string[];
+  /** 自動取り込みの確認待ち明細から入力する場合の ID */
+  pendingStatementId?: string;
   /** 編集する既存の記録 */
   editing?: Tx;
   onDone: () => void;
 }
 
-export function EntryForm({ initial, initialSettledIds, editing, onDone }: EntryFormProps) {
+export function EntryForm({ initial, initialSettledIds, pendingStatementId, editing, onDone }: EntryFormProps) {
   const data = useData();
   const navigate = useNavigate();
   const amountInputRef = useRef<HTMLInputElement>(null);
@@ -244,6 +254,9 @@ export function EntryForm({ initial, initialSettledIds, editing, onDone }: Entry
     }
     // 収入なら精算の紐付けを付け直す(立替精算以外に変えたときは外す)
     await saveTx(tx, kind === 'income' ? (isReimbursement ? settledIds : []) : editing?.kind === 'income' ? [] : undefined);
+    if (!editing && pendingStatementId) {
+      await setPendingStatementStatus(pendingStatementId, 'confirmed', tx.id);
+    }
     if (accountId && !isBeforeStart && !isExpenseBeforeStart) rememberAccount(kind, accountId);
     if (keepOpen && !editing) {
       setAmount('');
@@ -608,7 +621,7 @@ export function EntryForm({ initial, initialSettledIds, editing, onDone }: Entry
             複製
           </button>
         )}
-        {!editing && !isRefund && (
+        {!editing && !isRefund && !pendingStatementId && (
           <button type="button" className="btn" onClick={() => void run(() => submit(true))} disabled={busy}>
             続けて入力
           </button>

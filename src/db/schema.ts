@@ -18,6 +18,13 @@ import {
 } from 'firebase/firestore';
 import { toast } from '../components/ui';
 import { stripSyncMeta } from '../domain/migration';
+import {
+  EMPTY_USER_PREFS,
+  type IngestMeta,
+  type PendingStatement,
+  type PendingStatementStatus,
+  type UserPrefs,
+} from '../domain/pendingStatement';
 import type { Account, AppData, Category, IncomeSource, IncomeWall, QuickButton, Recurring, Tag, Tx } from '../domain/types';
 import { getLoadedFirebaseClient, handleFirestoreError, OperationType } from './firebase';
 import { seedData } from './seed';
@@ -88,6 +95,25 @@ const docMetaMap = new Map<string, DocMeta>();
 
 const dataListeners = new Set<() => void>();
 const syncListeners = new Set<() => void>();
+const pendingListeners = new Set<() => void>();
+const ingestMetaListeners = new Set<() => void>();
+const userPrefsListeners = new Set<() => void>();
+
+let pendingStatementsCache: PendingStatement[] = [];
+let ingestMetaCache: IngestMeta | undefined;
+let userPrefsCache: UserPrefs = EMPTY_USER_PREFS;
+
+function emitPendingStatements() {
+  pendingListeners.forEach((l) => l());
+}
+
+function emitIngestMeta() {
+  ingestMetaListeners.forEach((l) => l());
+}
+
+function emitUserPrefs() {
+  userPrefsListeners.forEach((l) => l());
+}
 
 function emitData() {
   if (tableReady.size < TABLE_NAMES.length) {
@@ -154,6 +180,42 @@ export function useSyncStatus(): SyncStatus {
       };
     },
     () => syncStatus,
+  );
+}
+
+export function usePendingStatements(): PendingStatement[] {
+  return useSyncExternalStore(
+    (l) => {
+      pendingListeners.add(l);
+      return () => {
+        pendingListeners.delete(l);
+      };
+    },
+    () => pendingStatementsCache,
+  );
+}
+
+export function useIngestMeta(): IngestMeta | undefined {
+  return useSyncExternalStore(
+    (l) => {
+      ingestMetaListeners.add(l);
+      return () => {
+        ingestMetaListeners.delete(l);
+      };
+    },
+    () => ingestMetaCache,
+  );
+}
+
+export function useUserPrefs(): UserPrefs {
+  return useSyncExternalStore(
+    (l) => {
+      userPrefsListeners.add(l);
+      return () => {
+        userPrefsListeners.delete(l);
+      };
+    },
+    () => userPrefsCache,
   );
 }
 
@@ -293,10 +355,17 @@ export function startSync(uid: string): () => void {
   tableFromCache.clear();
   docMetaMap.clear();
   currentData = undefined;
+  pendingStatementsCache = [];
+  ingestMetaCache = undefined;
+  userPrefsCache = EMPTY_USER_PREFS;
   emitData();
+  emitPendingStatements();
+  emitIngestMeta();
+  emitUserPrefs();
   emitSync({ error: undefined });
 
   const unsubs: Unsubscribe[] = [];
+  const { firestore } = getLoadedFirebaseClient();
   for (const table of TABLE_NAMES) {
     const colRef = userCol(uid, table);
     const path = `users/${uid}/${table}`;
@@ -343,6 +412,61 @@ export function startSync(uid: string): () => void {
     unsubs.push(unsub);
   }
 
+  // 自動取り込み済みの確認待ち明細（削除せず状態管理で重複を防ぐ）
+  unsubs.push(
+    onSnapshot(
+      collection(firestore, 'users', uid, 'pendingStatements'),
+      (snap) => {
+        pendingStatementsCache = snap.docs.map((d) => ({ ...(d.data() as PendingStatement), id: d.id }));
+        emitPendingStatements();
+      },
+      (err) => {
+        console.warn('pendingStatements listener error:', err.message);
+      },
+    ),
+  );
+
+  // 自動取り込みの最終受信日時・未読取イベント（サーバー書き込み専用）
+  unsubs.push(
+    onSnapshot(
+      doc(firestore, 'users', uid, 'meta', 'ingest'),
+      (snap) => {
+        ingestMetaCache = snap.exists() ? (snap.data() as IngestMeta) : undefined;
+        emitIngestMeta();
+      },
+      (err) => {
+        console.warn('meta/ingest listener error:', err.message);
+      },
+    ),
+  );
+
+  // 振替判定語と確認済み未読取ハッシュ（アプリ側のユーザー設定）
+  unsubs.push(
+    onSnapshot(
+      doc(firestore, 'users', uid, 'meta', 'prefs'),
+      (snap) => {
+        if (!snap.exists()) {
+          userPrefsCache = EMPTY_USER_PREFS;
+        } else {
+          const raw = snap.data();
+          userPrefsCache = {
+            transferKeywords: Array.isArray(raw.transferKeywords)
+              ? raw.transferKeywords.filter((x): x is string => typeof x === 'string')
+              : [],
+            dismissedUnparsedHashes: Array.isArray(raw.dismissedUnparsedHashes)
+              ? raw.dismissedUnparsedHashes.filter((x): x is string => typeof x === 'string')
+              : [],
+            updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : undefined,
+          };
+        }
+        emitUserPrefs();
+      },
+      (err) => {
+        console.warn('meta/prefs listener error:', err.message);
+      },
+    ),
+  );
+
   const onNetworkChange = () => emitSync();
   window.addEventListener('online', onNetworkChange);
   window.addEventListener('offline', onNetworkChange);
@@ -363,7 +487,13 @@ export function startSync(uid: string): () => void {
       tableFromCache.clear();
       docMetaMap.clear();
       currentData = undefined;
+      pendingStatementsCache = [];
+      ingestMetaCache = undefined;
+      userPrefsCache = EMPTY_USER_PREFS;
       emitData();
+      emitPendingStatements();
+      emitIngestMeta();
+      emitUserPrefs();
     }
   };
 }
@@ -717,3 +847,70 @@ export async function replaceAll(
 
 /** 全データを消して初期状態(プリセットのみ)に戻す。 */
 export const resetAll = () => replaceAll({ ...seedData(), transactions: [] });
+
+// ---------- 自動取り込み明細の状態更新・ユーザー設定 ----------
+
+/**
+ * 確認待ち明細の状態（pending / confirmed / ignored）だけを更新する。
+ * 重複取り込みを防ぐため、確定・無視してもドキュメントは削除しない。
+ */
+export async function setPendingStatementStatus(
+  id: string,
+  status: PendingStatementStatus,
+  resolvedTxId?: string,
+): Promise<void> {
+  const uid = requireUid();
+  const { firestore } = getLoadedFirebaseClient();
+  const path = `users/${uid}/pendingStatements/${id}`;
+  const patch: Record<string, unknown> = {
+    status,
+    updatedAt: Date.now(),
+  };
+  if (resolvedTxId !== undefined) {
+    patch.resolvedTxId = resolvedTxId;
+  }
+  await commitWrite(updateDoc(doc(firestore, 'users', uid, 'pendingStatements', id), patch), OperationType.UPDATE, path);
+}
+
+/** 振替候補とみなす利用先キーワード一覧を保存する。 */
+export async function saveTransferKeywords(keywords: string[]): Promise<void> {
+  const uid = requireUid();
+  const { firestore } = getLoadedFirebaseClient();
+  const path = `users/${uid}/meta/prefs`;
+  const cleaned = [...new Set(keywords.map((k) => k.trim()).filter(Boolean))].slice(0, 100);
+  await commitWrite(
+    setDoc(
+      doc(firestore, 'users', uid, 'meta', 'prefs'),
+      {
+        transferKeywords: cleaned,
+        dismissedUnparsedHashes: userPrefsCache.dismissedUnparsedHashes,
+        updatedAt: Date.now(),
+      },
+      { merge: true },
+    ),
+    OperationType.WRITE,
+    path,
+  );
+}
+
+/** 確認して消した未読取メールのハッシュを保存する（再表示を防ぐ）。 */
+export async function dismissUnparsedHashes(hashes: string[]): Promise<void> {
+  const uid = requireUid();
+  const { firestore } = getLoadedFirebaseClient();
+  const path = `users/${uid}/meta/prefs`;
+  const merged = [...new Set([...userPrefsCache.dismissedUnparsedHashes, ...hashes.filter(Boolean)])].slice(-300);
+  await commitWrite(
+    setDoc(
+      doc(firestore, 'users', uid, 'meta', 'prefs'),
+      {
+        transferKeywords: userPrefsCache.transferKeywords,
+        dismissedUnparsedHashes: merged,
+        updatedAt: Date.now(),
+      },
+      { merge: true },
+    ),
+    OperationType.WRITE,
+    path,
+  );
+}
+

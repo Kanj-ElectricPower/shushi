@@ -10,6 +10,8 @@ export interface EntryState {
   title?: string;
   /** 入力欄の上に出す補足(前回の金額を入れてあることなど) */
   hint?: string;
+  /** 自動取り込みの確認待ち明細から入力する場合のドキュメント ID */
+  pendingStatementId?: string;
 }
 
 export function Entry() {
@@ -35,6 +37,7 @@ export function Entry() {
         editing={editing}
         initial={state.initial}
         initialSettledIds={state.settledIds}
+        pendingStatementId={state.pendingStatementId}
         onDone={done}
       />
     </>
