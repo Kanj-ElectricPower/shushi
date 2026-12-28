@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { addMonths, formatMonth } from '../domain/dates';
 import type { AppData } from '../domain/types';
+import { IconChevronLeft, IconChevronRight } from './Icons';
 
 export const DataContext = createContext<AppData | null>(null);
 
@@ -256,12 +257,14 @@ export function Chips({
 export function MonthNav({ month, onChange }: { month: string; onChange: (m: string) => void }) {
   return (
     <div className="monthnav">
-      <button className="btn small" onClick={() => onChange(addMonths(month, -1))} aria-label="前の月">
-        ‹ 前月
+      <button type="button" className="btn small" onClick={() => onChange(addMonths(month, -1))} aria-label="前の月">
+        <IconChevronLeft size={16} />
+        <span>前月</span>
       </button>
       <strong>{formatMonth(month)}</strong>
-      <button className="btn small" onClick={() => onChange(addMonths(month, 1))} aria-label="次の月">
-        翌月 ›
+      <button type="button" className="btn small" onClick={() => onChange(addMonths(month, 1))} aria-label="次の月">
+        <span>翌月</span>
+        <IconChevronRight size={16} />
       </button>
     </div>
   );

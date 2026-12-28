@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { IconChevronRight } from '../components/Icons';
 import { MonthNav, nameOf, signedYen, useData, yen } from '../components/ui';
 import { addMonths, formatDate, monthOf, today } from '../domain/dates';
 import { historyLink } from '../domain/history';
@@ -30,11 +31,13 @@ function Breakdown({
         {rows.map(([id, value]) => {
           const content = (
             <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                <span>{nameOf(names, id || undefined, '未設定')}</span>
-                <span className="num">
-                  {yen(value)} <span className="sub">{Math.round((value / total) * 100)}%</span>
-                  {onSelect && <span className="muted"> ›</span>}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontWeight: 500 }}>{nameOf(names, id || undefined, '未設定')}</span>
+                <span className="row-trailing">
+                  <span className="num amount-val">
+                    {yen(value)} <span className="sub">{Math.round((value / total) * 100)}%</span>
+                  </span>
+                  {onSelect && <IconChevronRight size={15} className="row-chevron" />}
                 </span>
               </div>
               <div className="bar">
@@ -115,12 +118,12 @@ function PieBreakdown({
                     data={slices}
                     dataKey="value"
                     nameKey="name"
-                    innerRadius="58%"
-                    outerRadius="100%"
+                    innerRadius="62%"
+                    outerRadius="98%"
                     startAngle={90}
                     endAngle={-270}
                     stroke="var(--surface)"
-                    strokeWidth={2}
+                    strokeWidth={2.5}
                     isAnimationActive={false}
                   >
                     {slices.map((s) => (
@@ -129,7 +132,12 @@ function PieBreakdown({
                   </Pie>
                   <Tooltip
                     formatter={(v) => `${yen(Number(v))} (${pct(Number(v), total)})`}
-                    contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 8 }}
+                    contentStyle={{
+                      background: 'var(--surface)',
+                      border: '1px solid var(--line-strong)',
+                      borderRadius: 10,
+                      boxShadow: 'var(--shadow-md)',
+                    }}
                     itemStyle={{ color: 'var(--text)' }}
                   />
                 </PieChart>
@@ -163,7 +171,7 @@ function PieBreakdown({
                       <td>{pct(s.value, total)}</td>
                       <td>
                         {yen(s.value)}
-                        {clickable && <span className="muted"> ›</span>}
+                        {clickable && <IconChevronRight size={14} className="row-chevron" />}
                       </td>
                     </tr>
                   );
@@ -178,13 +186,13 @@ function PieBreakdown({
                     <td>{pct(value, total)}</td>
                     <td>
                       {yen(value)}
-                      {onSelect && <span className="muted"> ›</span>}
+                      {onSelect && <IconChevronRight size={14} className="row-chevron" />}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            {onSelect && <p className="sub" style={{ margin: '8px 0 0' }}>項目をタップすると、この月の明細（計上日基準）を開きます。</p>}
+            {onSelect && <p className="sub" style={{ margin: '10px 0 0' }}>項目をタップすると、この月の明細（計上日基準）を開きます。</p>}
           </>
         )}
         {negatives.length > 0 && (
@@ -203,6 +211,9 @@ export function Reports() {
   const [month, setMonth] = useState(monthOf(today()));
   const [view, setView] = useState<'month' | 'year'>('month');
   const summary = monthSummary(data.transactions, data.incomeSources, month);
+  const flowTotal = summary.income + summary.expense;
+  const incomePct = flowTotal > 0 ? Math.round((summary.income / flowTotal) * 100) : 0;
+  const expensePct = flowTotal > 0 ? 100 - incomePct : 0;
   const trend = Array.from({ length: 12 }, (_, i) => addMonths(month, i - 11)).map((m) => {
     const s = monthSummary(data.transactions, data.incomeSources, m);
     return { month: `${Number(m.slice(5))}月`, 収入: s.income, 支出: s.expense };
@@ -257,12 +268,18 @@ export function Reports() {
                 <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
               </div>
             </div>
-            <p className="sub" style={{ margin: '8px 0 0' }}>
+            {flowTotal > 0 && (
+              <div className="summary-ratio" aria-hidden="true">
+                {incomePct > 0 && <div className="summary-ratio-income" style={{ width: `${incomePct}%` }} />}
+                {expensePct > 0 && <div className="summary-ratio-expense" style={{ width: `${expensePct}%` }} />}
+              </div>
+            )}
+            <p className="sub" style={{ margin: '10px 0 0' }}>
               振替(カード引落・チャージ・NISA積立)と立替分は含みません。
             </p>
           </div>
 
-          <div className="pc-grid">
+          <div className="pc-grid pc-grid--stretch">
             <PieBreakdown
               title="カテゴリ別の支出"
               totals={summary.byCategory}
@@ -287,24 +304,31 @@ export function Reports() {
           />
 
           <h2>月別の推移(直近12か月)</h2>
-          <div className="card" style={{ height: 260 }}>
+          <div className="card" style={{ height: 268 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={trend} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+              <BarChart data={trend} margin={{ top: 10, right: 6, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" vertical={false} />
-                <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'var(--muted)' }} interval={0} />
+                <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'var(--muted)' }} axisLine={false} tickLine={false} interval={0} />
                 <YAxis
                   width={44}
                   tick={{ fontSize: 11, fill: 'var(--muted)' }}
+                  axisLine={false}
+                  tickLine={false}
                   tickFormatter={(v: number) => (v >= 10000 ? `${v / 10000}万` : String(v))}
                 />
                 <Tooltip
                   formatter={(v) => yen(Number(v))}
-                  contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 8 }}
-                  cursor={{ fill: 'var(--line)', opacity: 0.4 }}
+                  contentStyle={{
+                    background: 'var(--surface)',
+                    border: '1px solid var(--line-strong)',
+                    borderRadius: 10,
+                    boxShadow: 'var(--shadow-md)',
+                  }}
+                  cursor={{ fill: 'var(--surface-subtle)', opacity: 0.7 }}
                 />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="収入" fill="var(--income)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                <Bar dataKey="支出" fill="var(--expense)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                <Legend wrapperStyle={{ fontSize: 12, paddingTop: 6 }} />
+                <Bar dataKey="収入" fill="var(--income)" radius={[5, 5, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="支出" fill="var(--expense)" radius={[5, 5, 0, 0]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -317,18 +341,21 @@ export function Reports() {
               </div>
             )}
             {unsettled.map((tx) => (
-              <button className="row" key={tx.id} onClick={() => navigate(`/entry/${tx.id}`)}>
+              <button type="button" className="row" key={tx.id} onClick={() => navigate(`/entry/${tx.id}`)}>
                 <div className="main">
                   <div className="title">{nameOf(data.categories, tx.categoryId)}</div>
                   <div className="sub title">{[formatDate(tx.date), tx.memo].filter(Boolean).join('・')}</div>
                 </div>
-                <div className="num">{yen(tx.amount)}</div>
+                <div className="row-trailing">
+                  <span className="num amount-val">{yen(tx.amount)}</span>
+                  <IconChevronRight size={15} className="row-chevron" />
+                </div>
               </button>
             ))}
             {unsettled.length > 0 && (
-              <div className="row">
+              <div className="row total-row">
                 <div className="main sub">合計</div>
-                <div className="num">{yen(unsettledTotal)}</div>
+                <div className="num amount-val">{yen(unsettledTotal)}</div>
               </div>
             )}
           </div>

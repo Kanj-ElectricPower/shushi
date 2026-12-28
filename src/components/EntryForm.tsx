@@ -14,6 +14,7 @@ import { formatInvestMonth, investMonthOf, investSchedule, sourceCard } from '..
 import { bookedDate, refundableAmount, refundsOf, unsettledReimbursables } from '../domain/summary';
 import type { Account, Tx, TxKind } from '../domain/types';
 import { AmountInput } from './AmountInput';
+import { IconAlert, IconChevronRight, IconInfo } from './Icons';
 import { InvestScheduleTable } from './InvestScheduleTable';
 import { Chips, Field, Select, nameOf, parseAmount, toast, useBusy, useData, yen } from './ui';
 
@@ -346,164 +347,213 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
       }}
     >
       {remoteDeleted && (
-        <div className="notice" role="alert">
-          別の端末でこの記録が削除されました。このまま保存すると新しい記録として作り直されます。
+        <div className="notice notice--danger" role="alert">
+          <span className="notice-icon">
+            <IconAlert size={18} />
+          </span>
+          <div className="notice-body">別の端末でこの記録が削除されました。このまま保存すると新しい記録として作り直されます。</div>
         </div>
       )}
       {remoteUpdated && (
         <div className="notice" role="alert">
-          <div>別の端末でこの記録が更新されました。このまま保存すると新しい内容が上書きされます。</div>
-          <div className="actions" style={{ marginTop: 8 }}>
-            <button type="button" className="btn small" onClick={reloadLatest}>
-              最新の内容を読み直す
-            </button>
+          <span className="notice-icon">
+            <IconAlert size={18} />
+          </span>
+          <div className="notice-body">
+            <div>別の端末でこの記録が更新されました。このまま保存すると新しい内容が上書きされます。</div>
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button type="button" className="btn small" onClick={reloadLatest}>
+                最新の内容を読み直す
+              </button>
+            </div>
           </div>
         </div>
       )}
       {isRefund ? (
-        <div className="notice">
-          {origin
-            ? `${formatDate(origin.date)}「${nameOf(data.categories, origin.categoryId)}${origin.memo ? `・${origin.memo}` : ''}」${yen(origin.amount)} の返金です。返金できる残り: ${yen(refundableAmount(data.transactions, origin, editing?.id))}`
-            : '元の支出が見つかりません。'}
+        <div className="notice notice--info">
+          <span className="notice-icon">
+            <IconInfo size={18} />
+          </span>
+          <div className="notice-body">
+            {origin
+              ? `${formatDate(origin.date)}「${nameOf(data.categories, origin.categoryId)}${origin.memo ? `・${origin.memo}` : ''}」${yen(origin.amount)} の返金です。返金できる残り: ${yen(refundableAmount(data.transactions, origin, editing?.id))}`
+              : '元の支出が見つかりません。'}
+          </div>
         </div>
       ) : kind === 'adjustment' ? (
-        <div className="notice">残高照合で記録した不明金です。プラスは残高の増加、マイナスは減少を表します。</div>
+        <div className="notice notice--info">
+          <span className="notice-icon">
+            <IconInfo size={18} />
+          </span>
+          <div className="notice-body">残高照合で記録した不明金です。プラスは残高の増加、マイナスは減少を表します。</div>
+        </div>
       ) : (
         <div className="segmented" role="group" aria-label="記録の種類">
           {KINDS.map((k) => (
-            <button type="button" key={k.id} aria-pressed={kind === k.id} onClick={() => setKind(k.id)}>
+            <button type="button" key={k.id} data-kind={k.id} aria-pressed={kind === k.id} onClick={() => setKind(k.id)}>
               {k.name}
             </button>
           ))}
         </div>
       )}
 
-      {kind === 'income' && (
-        <Field label="収入源">
-          <Select value={incomeSourceId} onChange={setIncomeSourceId} options={data.incomeSources} />
-        </Field>
-      )}
-
-      {showTax && (
-        <div className="grid2">
-          <Field label="額面(任意)">
-            <AmountInput value={gross} onChange={(v) => updateTax(v, withholding)} />
-          </Field>
-          <Field label="源泉徴収額(任意)">
-            <AmountInput value={withholding} onChange={(v) => updateTax(gross, v)} />
-          </Field>
-        </div>
-      )}
-
-      <Field
-        label={
-          isRefund ? '返金額' : kind === 'income' ? (showTax ? '手取り額(入金額)' : '金額(入金額)') : showPoints ? '積立額(ポイント分を含む)' : '金額'
-        }
-      >
-        <AmountInput
-          inputRef={amountInputRef}
-          className="amount"
-          value={amount}
-          onChange={setAmount}
-          allowNegative={kind === 'adjustment'}
-          placeholder="0"
-          autoFocus={!editing && base.amount === undefined}
-        />
-      </Field>
-
-      {kind === 'expense' && !isRefund && (
-        <>
-          <Field label="カテゴリ(何に払ったか)">
-            <Chips value={categoryId} onChange={setCategoryId} options={data.categories} />
-          </Field>
-          <Field label="目的タグ(何のためか)">
-            <Chips value={tagId} onChange={setTagId} options={data.tags} />
-          </Field>
-        </>
-      )}
-
-      {showTax && (
-        <>
-          <label className="check">
-            <input type="checkbox" checked={beforeStart} onChange={(e) => setBeforeStart(e.target.checked)} />
-            <span>記録開始前の収入(年収の壁の集計用)</span>
-          </label>
-          {beforeStart && (
-            <p className="sub">
-              口座残高と月の収支には入れず、「集計 → 年間の所得」にだけ数えます。給与明細ごとでも、数か月分の合計でも入れられます。日付は入金日(合計なら最後の入金日)にしてください。
-            </p>
-          )}
-        </>
-      )}
-
-      <div className={kind === 'transfer' ? 'grid2' : undefined} hidden={isBeforeStart}>
-        <Field label={isRefund ? '戻り先' : kind === 'income' ? '入金先' : kind === 'transfer' ? '移動元' : kind === 'adjustment' ? '口座' : '支払元'}>
-          <Select value={accountId} onChange={setAccountId} options={accountOptions} empty={showPoints ? 'なし(全額ポイント)' : undefined} />
-        </Field>
-        {kind === 'transfer' && (
-          <Field label="移動先">
-            <Select value={toAccountId} onChange={setToAccountId} options={toOptions} />
+      <div className="card">
+        {kind === 'income' && (
+          <Field label="収入源">
+            <Select value={incomeSourceId} onChange={setIncomeSourceId} options={data.incomeSources} />
           </Field>
         )}
-      </div>
-      {kind === 'transfer' && !showPoints && (
-        <p className="sub">チャージ・ATM引き出し・カードの引き落とし・NISA積立など。収支には計上されません。</p>
-      )}
-      {showPoints && (
-        <>
-          <Field label="うちポイント利用分(任意)">
-            <AmountInput value={points} onChange={setPoints} placeholder="0" />
-          </Field>
-          <p className="sub">
-            積立元本には積立額の全額が入り、移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は「なし」にできます。収支には計上されません。
-            {cashPart !== undefined && cashPart >= 0 && ` 移動元から出る額: ${yen(cashPart)}`}
-          </p>
-        </>
-      )}
 
-      <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : schedule ? '日付(カード利用日)' : '日付'}>
-        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-        <div className="chips" style={{ marginTop: 6 }}>
-          {quickDates.map((d) => (
-            <button
-              type="button"
-              key={d.label}
-              className="chip chip-compact"
-              aria-pressed={date === d.value}
-              onClick={() => setDate(d.value)}
-            >
-              {d.label}
-            </button>
-          ))}
-        </div>
-      </Field>
-
-      {schedule && (
-        <>
-          <div className="field">
-            <span>{formatInvestMonth(schedule.month)}の日程</span>
-            <InvestScheduleTable schedules={[schedule]} />
-          </div>
+        {showTax && (
           <div className="grid2">
-            <Field label="約定日(実績)">
-              <input type="date" value={tradeDate} onChange={(e) => setTradeDate(e.target.value)} />
+            <Field label="額面(任意)">
+              <AmountInput value={gross} onChange={(v) => updateTax(v, withholding)} />
             </Field>
-            <Field label="受渡日(実績)">
-              <input type="date" value={settleDate} onChange={(e) => setSettleDate(e.target.value)} />
+            <Field label="源泉徴収額(任意)">
+              <AmountInput value={withholding} onChange={(v) => updateTax(gross, v)} />
             </Field>
           </div>
-          <p className="sub">取引履歴で約定日・受渡日が分かったら入れてください。空欄の間は予定日として扱います(海外市場の休場などでずれることがあります)。</p>
-        </>
-      )}
+        )}
 
-      <Field label="メモ(任意)">
-        <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder={isRefund ? 'キャンセル料を引いた額など' : kind === 'expense' ? 'お店の名前やメモなど' : ''} />
-      </Field>
+        <Field
+          label={
+            isRefund ? '返金額' : kind === 'income' ? (showTax ? '手取り額(入金額)' : '金額(入金額)') : showPoints ? '積立額(ポイント分を含む)' : '金額'
+          }
+        >
+          <div className={`amount-box${isRefund || kind === 'income' ? ' is-income' : kind === 'expense' ? ' is-expense' : ''}`}>
+            <span className="amount-prefix" aria-hidden="true">
+              ¥
+            </span>
+            <AmountInput
+              inputRef={amountInputRef}
+              className="amount"
+              value={amount}
+              onChange={setAmount}
+              allowNegative={kind === 'adjustment'}
+              placeholder="0"
+              autoFocus={!editing && base.amount === undefined}
+            />
+          </div>
+        </Field>
+
+        {kind === 'expense' && !isRefund && (
+          <>
+            <Field label="カテゴリ(何に払ったか)">
+              <Chips value={categoryId} onChange={setCategoryId} options={data.categories} />
+            </Field>
+            <Field label="目的タグ(何のためか)">
+              <Chips value={tagId} onChange={setTagId} options={data.tags} />
+            </Field>
+          </>
+        )}
+
+        {showTax && (
+          <>
+            <label className="check">
+              <input type="checkbox" checked={beforeStart} onChange={(e) => setBeforeStart(e.target.checked)} />
+              <span>記録開始前の収入(年収の壁の集計用)</span>
+            </label>
+            {beforeStart && (
+              <p className="sub">
+                口座残高と月の収支には入れず、「集計 → 年間の所得」にだけ数えます。給与明細ごとでも、数か月分の合計でも入れられます。日付は入金日(合計なら最後の入金日)にしてください。
+              </p>
+            )}
+          </>
+        )}
+
+        <div className={kind === 'transfer' ? 'grid2' : undefined} hidden={isBeforeStart}>
+          <Field label={isRefund ? '戻り先' : kind === 'income' ? '入金先' : kind === 'transfer' ? '移動元' : kind === 'adjustment' ? '口座' : '支払元'}>
+            <Select value={accountId} onChange={setAccountId} options={accountOptions} empty={showPoints ? 'なし(全額ポイント)' : undefined} />
+          </Field>
+          {kind === 'transfer' && (
+            <Field label="移動先">
+              <Select value={toAccountId} onChange={setToAccountId} options={toOptions} />
+            </Field>
+          )}
+        </div>
+        {kind === 'transfer' && !showPoints && (
+          <p className="sub" style={{ marginTop: -4 }}>
+            チャージ・ATM引き出し・カードの引き落とし・NISA積立など。収支には計上されません。
+          </p>
+        )}
+        {showPoints && (
+          <>
+            <Field label="うちポイント利用分(任意)">
+              <AmountInput value={points} onChange={setPoints} placeholder="0" />
+            </Field>
+            <p className="sub" style={{ marginTop: -4 }}>
+              積立元本には積立額の全額が入り、移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は「なし」にできます。収支には計上されません。
+              {cashPart !== undefined && cashPart >= 0 && ` 移動元から出る額: ${yen(cashPart)}`}
+            </p>
+          </>
+        )}
+
+        <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : schedule ? '日付(カード利用日)' : '日付'}>
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <div className="chips" style={{ marginTop: 8 }}>
+            {quickDates.map((d) => (
+              <button
+                type="button"
+                key={d.label}
+                className="chip chip-compact"
+                aria-pressed={date === d.value}
+                onClick={() => setDate(d.value)}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+        </Field>
+
+        {schedule && (
+          <>
+            <div className="field">
+              <span>{formatInvestMonth(schedule.month)}の日程</span>
+              <InvestScheduleTable schedules={[schedule]} />
+            </div>
+            <div className="grid2">
+              <Field label="約定日(実績)">
+                <input type="date" value={tradeDate} onChange={(e) => setTradeDate(e.target.value)} />
+              </Field>
+              <Field label="受渡日(実績)">
+                <input type="date" value={settleDate} onChange={(e) => setSettleDate(e.target.value)} />
+              </Field>
+            </div>
+            <p className="sub">取引履歴で約定日・受渡日が分かったら入れてください。空欄の間は予定日として扱います(海外市場の休場などでずれることがあります)。</p>
+          </>
+        )}
+
+        <Field label="メモ(任意)">
+          <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder={isRefund ? 'キャンセル料を引いた額など' : kind === 'expense' ? 'お店の名前やメモなど' : ''} />
+        </Field>
+
+        {isRefund && showUseDate && (
+          <>
+            <label className="check">
+              <input type="checkbox" checked={separateUse} onChange={(e) => setSeparateUse(e.target.checked)} />
+              <span>返金日とは別の日に計上する</span>
+            </label>
+            {separateUse && (
+              <>
+                <Field label="計上日(この日の月の支出から差し引く)">
+                  <input type="date" value={useDate} onChange={(e) => setUseDate(e.target.value)} />
+                </Field>
+                <p className="sub">最初は元の支出の計上日が入っています。口座残高とカードの締め・引落は返金日で数えます。</p>
+              </>
+            )}
+          </>
+        )}
+      </div>
 
       {kind === 'expense' && !isRefund && (
         <details className="card flush fold" open={hasDetailOption}>
-          <summary>詳細オプション（計上日・立替・開始前）{hasDetailOption && <span className="badge">設定あり</span>}</summary>
-          <div style={{ padding: '8px 14px 12px' }}>
+          <summary>
+            <span>
+              詳細オプション（計上日・立替・開始前）
+              {hasDetailOption && <span className="badge badge--accent">設定あり</span>}
+            </span>
+          </summary>
+          <div style={{ padding: '10px 16px 14px' }}>
             {showUseDate && (
               <>
                 <label className="check">
@@ -543,26 +593,11 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
         </details>
       )}
 
-      {isRefund && showUseDate && (
-        <>
-          <label className="check">
-            <input type="checkbox" checked={separateUse} onChange={(e) => setSeparateUse(e.target.checked)} />
-            <span>返金日とは別の日に計上する</span>
-          </label>
-          {separateUse && (
-            <>
-              <Field label="計上日(この日の月の支出から差し引く)">
-                <input type="date" value={useDate} onChange={(e) => setUseDate(e.target.value)} />
-              </Field>
-              <p className="sub">最初は元の支出の計上日が入っています。口座残高とカードの締め・引落は返金日で数えます。</p>
-            </>
-          )}
-        </>
-      )}
-
       {isReimbursement && (
         <div className="card">
-          <div className="sub">この入金で精算される立替を選んでください</div>
+          <div className="sub" style={{ marginBottom: 6 }}>
+            この入金で精算される立替を選んでください
+          </div>
           {settleCandidates.length === 0 && <p className="muted">精算待ちの立替はありません。</p>}
           {settleCandidates.map((t) => (
             <label className="check" key={t.id}>
@@ -577,13 +612,15 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
               </span>
             </label>
           ))}
-          {settledIds.length > 0 && <div className="sub">選択した立替の合計: {yen(settledTotal)}</div>}
+          {settledIds.length > 0 && <div className="sub num">選択した立替の合計: {yen(settledTotal)}</div>}
         </div>
       )}
 
       {editing && editing.kind === 'expense' && !isRefund && (
         <div className="card">
-          <div className="sub">返金(キャンセルなど)</div>
+          <div className="sub" style={{ marginBottom: 6 }}>
+            返金(キャンセルなど)
+          </div>
           {refunds.length === 0 && <p className="muted">返金の記録はありません。</p>}
           {refunds.map((t) => (
             <button type="button" className="row" key={t.id} onClick={() => navigate(`/entry/${t.id}`)}>
@@ -593,14 +630,23 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
                   {t.memo ? `・${t.memo}` : ''}
                 </div>
               </div>
-              <div className="num income">{yen(t.amount)}</div>
+              <div className="row-trailing">
+                <span className="num amount-val income">{yen(t.amount)}</span>
+                <IconChevronRight size={15} className="row-chevron" />
+              </div>
             </button>
           ))}
-          {refunds.length > 0 && <div className="sub">返金後の支出: {yen(editing.amount - refundedTotal)}</div>}
+          {refunds.length > 0 && (
+            <div className="sub num" style={{ marginTop: 8 }}>
+              返金後の支出: {yen(editing.amount - refundedTotal)}
+            </div>
+          )}
           {editing.amount > refundedTotal && (
-            <button type="button" className="btn small" onClick={startRefund}>
-              返金を記録
-            </button>
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button type="button" className="btn small" onClick={startRefund}>
+                返金を記録
+              </button>
+            </div>
           )}
         </div>
       )}

@@ -1,5 +1,6 @@
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { EntryForm } from '../components/EntryForm';
+import { IconInfo } from '../components/Icons';
 import { useData } from '../components/ui';
 import type { Tx } from '../domain/types';
 
@@ -25,12 +26,25 @@ export function Entry() {
   const done = () => (location.key === 'default' ? navigate('/') : navigate(-1));
 
   if (id && !editing) {
-    return <p className="muted">この記録は見つかりませんでした。</p>;
+    return (
+      <div className="card">
+        <p className="muted" style={{ margin: 0 }}>
+          この記録は見つかりませんでした。
+        </p>
+      </div>
+    );
   }
   return (
-    <>
+    <div className="entry-container">
       <h1>{editing ? '記録の編集' : (state.title ?? '記録の入力')}</h1>
-      {!editing && state.hint && <div className="notice">{state.hint}</div>}
+      {!editing && state.hint && (
+        <div className="notice notice--info">
+          <span className="notice-icon">
+            <IconInfo size={18} />
+          </span>
+          <div className="notice-body">{state.hint}</div>
+        </div>
+      )}
       {/* key を変えて、別の記録や初期値に切り替えたときに入力欄を作り直す */}
       <EntryForm
         key={id ?? location.key}
@@ -40,6 +54,6 @@ export function Entry() {
         pendingStatementId={state.pendingStatementId}
         onDone={done}
       />
-    </>
+    </div>
   );
 }

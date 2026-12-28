@@ -1,4 +1,14 @@
 import { useMemo, useState } from 'react';
+import {
+  AccountTypeIcon,
+  IconAlert,
+  IconCalendar,
+  IconChecklist,
+  IconChevronRight,
+  IconInfo,
+  IconScale,
+  IconWallet,
+} from '../components/Icons';
 import { Link, useNavigate } from 'react-router-dom';
 import { AmountInput } from '../components/AmountInput';
 import { Field, lastBackupAt, lastStatementCheckAt, parseAmount, signedYen, toast, useBusy, useData, yen } from '../components/ui';
@@ -150,11 +160,37 @@ export function Home() {
     }
   };
 
+  const flowTotal = summary.income + summary.expense;
+  const incomePct = flowTotal > 0 ? Math.round((summary.income / flowTotal) * 100) : 0;
+  const expensePct = flowTotal > 0 ? 100 - incomePct : 0;
+
   return (
     <>
-      <h1>{formatMonth(month)}の収支</h1>
+      <div className="page-header">
+        <h1>{formatMonth(month)}の収支</h1>
+        <span className="page-subtitle num">{formatDate(todayDate)}</span>
+      </div>
       <div className="pc-grid">
         <div>
+          {/* カードがなければ残高の合計と同じ額になるので出さない */}
+          {money.length > 0 && cards.length > 0 && (
+            <div className="hero-card">
+              <div className="hero-label">実質残高</div>
+              <div className={`hero-amount${effective.net < 0 ? ' is-negative' : ''}`}>{yen(effective.net)}</div>
+              <div className="hero-breakdown">
+                <div>
+                  <div className="hero-metric-label">残高の合計</div>
+                  <div className="hero-metric-value">{yen(effective.money)}</div>
+                </div>
+                <div>
+                  <div className="hero-metric-label">カードの未払い</div>
+                  <div className="hero-metric-value">−{yen(effective.unpaid)}</div>
+                </div>
+              </div>
+              <div className="hero-footnote">NISAと現金は含みません。</div>
+            </div>
+          )}
+
           <div className="card">
             <div className="summary">
               <div>
@@ -170,67 +206,89 @@ export function Home() {
                 <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
               </div>
             </div>
+            {flowTotal > 0 && (
+              <div className="summary-ratio" aria-hidden="true">
+                {incomePct > 0 && <div className="summary-ratio-income" style={{ width: `${incomePct}%` }} />}
+                {expensePct > 0 && <div className="summary-ratio-expense" style={{ width: `${expensePct}%` }} />}
+              </div>
+            )}
             {(summary.adjustment !== 0 || summary.reimbursementDiff !== 0) && (
-              <div className="sub" style={{ marginTop: 8 }}>
+              <div className="sub" style={{ marginTop: 10 }}>
                 収支には{summary.adjustment !== 0 && ` 不明金 ${signedYen(summary.adjustment)}`}
                 {summary.reimbursementDiff !== 0 && ` 立替精算の差額 ${signedYen(summary.reimbursementDiff)}`} を含みます
               </div>
             )}
           </div>
 
-          {/* カードがなければ残高の合計と同じ額になるので出さない */}
-          {money.length > 0 && cards.length > 0 && (
-            <div className="card">
-              <div className="headline">
-                <span>実質残高</span>
-                <strong className={effective.net < 0 ? 'expense' : undefined}>{yen(effective.net)}</strong>
-              </div>
-              <div className="sub">
-                <span className="num">残高の合計 {yen(effective.money)}</span> <span className="num">− カードの未払い {yen(effective.unpaid)}</span>
-              </div>
-              <div className="sub">NISAと現金は含みません。</div>
-            </div>
-          )}
-
           {ingestStale && (
-            <div className="notice" role="alert">
-              カード利用通知の自動取り込みが54時間以上届いていません。
-              <Link to="/settings/check">記録漏れチェック</Link>で受信状況を確認してください。
+            <div className="notice notice--danger" role="alert">
+              <span className="notice-icon">
+                <IconAlert size={18} />
+              </span>
+              <div className="notice-body">
+                カード利用通知の自動取り込みが54時間以上届いていません。
+                <Link to="/settings/check">記録漏れチェック</Link>で受信状況を確認してください。
+              </div>
             </div>
           )}
 
           {unparsedCount > 0 && (
-            <div className="notice" role="alert">
-              読み取れなかったカード通知メールが {unparsedCount} 件あります。
-              <Link to="/settings/check">記録漏れチェック</Link>で確認してください。
+            <div className="notice notice--danger" role="alert">
+              <span className="notice-icon">
+                <IconAlert size={18} />
+              </span>
+              <div className="notice-body">
+                読み取れなかったカード通知メールが {unparsedCount} 件あります。
+                <Link to="/settings/check">記録漏れチェック</Link>で確認してください。
+              </div>
             </div>
           )}
 
           {autoPendingCount > 0 && (
-            <div className="notice">
-              自動取り込みの確認待ち明細が {autoPendingCount} 件あります。
-              <Link to="/settings/check">記録漏れチェック</Link>から内容を確認して記録できます。
+            <div className="notice notice--info">
+              <span className="notice-icon">
+                <IconInfo size={18} />
+              </span>
+              <div className="notice-body">
+                自動取り込みの確認待ち明細が {autoPendingCount} 件あります。
+                <Link to="/settings/check">記録漏れチェック</Link>から内容を確認して記録できます。
+              </div>
             </div>
           )}
 
           {backupDue && (
             <div className="notice">
-              {lastBackup ? `バックアップを${BACKUP_REMIND_DAYS}日以上書き出していません。` : 'まだバックアップを書き出していません。'}
-              念のため<Link to="/settings/backup">設定 → バックアップ</Link>から手元にも保管してください。
+              <span className="notice-icon">
+                <IconInfo size={18} />
+              </span>
+              <div className="notice-body">
+                {lastBackup ? `バックアップを${BACKUP_REMIND_DAYS}日以上書き出していません。` : 'まだバックアップを書き出していません。'}
+                念のため<Link to="/settings/backup">設定 → バックアップ</Link>から手元にも保管してください。
+              </div>
             </div>
           )}
 
           {checkDue && (
             <div className="notice">
-              前回の記録漏れチェックから{CHECK_REMIND_DAYS}日以上たちました。
-              <Link to="/settings/check">記録漏れチェック</Link>で明細と突き合わせてください。
+              <span className="notice-icon">
+                <IconInfo size={18} />
+              </span>
+              <div className="notice-body">
+                前回の記録漏れチェックから{CHECK_REMIND_DAYS}日以上たちました。
+                <Link to="/settings/check">記録漏れチェック</Link>で明細と突き合わせてください。
+              </div>
             </div>
           )}
 
           {money.length === 0 && (
             <div className="notice">
-              銀行口座・交通系IC・QR決済がまだ登録されていません。<Link to="/settings/accounts">設定 → 口座・カード</Link>
-              から登録すると残高を管理できます。
+              <span className="notice-icon">
+                <IconInfo size={18} />
+              </span>
+              <div className="notice-body">
+                銀行口座・交通系IC・QR決済がまだ登録されていません。<Link to="/settings/accounts">設定 → 口座・カード</Link>
+                から登録すると残高を管理できます。
+              </div>
             </div>
           )}
 
@@ -239,7 +297,7 @@ export function Home() {
               <h2>未確定の予定</h2>
               <div className="card flush">
                 {pending.map((item) => (
-                  <div className="row" key={item.key}>
+                  <div className="row" key={item.key} style={{ alignItems: 'flex-start' }}>
                     <div className="main">
                       <div className="title">
                         {item.name}
@@ -256,7 +314,7 @@ export function Home() {
                       </div>
                       {item.invest && <div className="sub">約定 {formatDate(item.invest.tradeDate)}予定</div>}
                       {item.askPoints && isComplete(item.template) && (
-                        <div style={{ marginTop: 6 }}>
+                        <div style={{ marginTop: 8 }}>
                           <Field label="うちポイント利用分(使っていなければ空欄)">
                             <AmountInput
                               value={pointsInput[item.key] ?? ''}
@@ -266,16 +324,16 @@ export function Home() {
                           </Field>
                         </div>
                       )}
-                      <div className="actions" style={{ marginTop: 6 }}>
+                      <div className="actions" style={{ marginTop: 8 }}>
                         {isComplete(item.template) && (
-                          <button className="btn small primary" disabled={busy} onClick={() => void run(() => confirm(item))}>
+                          <button type="button" className="btn small primary" disabled={busy} onClick={() => void run(() => confirm(item))}>
                             確定
                           </button>
                         )}
-                        <button className="btn small" onClick={() => edit(item)}>
+                        <button type="button" className="btn small" onClick={() => edit(item)}>
                           {isComplete(item.template) ? '修正して確定' : '入力して確定'}
                         </button>
-                        <button className="btn small" disabled={busy} onClick={() => void run(() => skip(item))}>
+                        <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => skip(item))}>
                           スキップ
                         </button>
                       </div>
@@ -292,11 +350,13 @@ export function Home() {
               <div className="quick">
                 {data.quickButtons.map((q) => (
                   <button
+                    type="button"
                     key={q.id}
                     className="btn"
                     onClick={() => navigate('/entry', { state: { initial: q.template, title: q.label } satisfies EntryState })}
                   >
-                    {q.label}
+                    <span>{q.label}</span>
+                    <span className="quick-meta">{q.template.amount !== undefined ? yen(q.template.amount) : '金額を入力'}</span>
                   </button>
                 ))}
               </div>
@@ -310,17 +370,20 @@ export function Home() {
               <h2>残高</h2>
               <div className="card flush">
                 {money.map((a) => (
-                  <button className="row" key={a.id} onClick={() => navigate(historyLink({ accountId: a.id }))}>
+                  <button type="button" className="row" key={a.id} onClick={() => navigate(historyLink({ accountId: a.id }))}>
+                    <span className="row-icon">
+                      <AccountTypeIcon type={a.type} size={17} />
+                    </span>
                     <div className="main title">{a.name}</div>
-                    <div className="num">
-                      {yen(accountBalance(a, data.transactions))}
-                      <span className="muted"> ›</span>
+                    <div className="row-trailing">
+                      <span className="num amount-val">{yen(accountBalance(a, data.transactions))}</span>
+                      <IconChevronRight size={15} className="row-chevron" />
                     </div>
                   </button>
                 ))}
-                <div className="row">
+                <div className="row total-row">
                   <div className="main sub">合計</div>
-                  <div className="num">{yen(effective.money)}</div>
+                  <div className="num amount-val">{yen(effective.money)}</div>
                 </div>
               </div>
             </>
@@ -333,7 +396,10 @@ export function Home() {
                 {cards.map((card) => {
                   const next = nextCardPayment(card, data.transactions, todayDate);
                   return (
-                    <button className="row" key={card.id} onClick={() => navigate(historyLink({ accountId: card.id }))}>
+                    <button type="button" className="row" key={card.id} onClick={() => navigate(historyLink({ accountId: card.id }))}>
+                      <span className="row-icon">
+                        <AccountTypeIcon type={card.type} size={17} />
+                      </span>
                       <div className="main">
                         <div className="title">{card.name}</div>
                         <div className="sub num">
@@ -344,12 +410,14 @@ export function Home() {
                               : '引落予定なし'}
                         </div>
                       </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div className="sub">未払い</div>
-                        <div className="num">
-                          {yen(cardUnpaid(card, data.transactions))}
-                          <span className="muted"> ›</span>
+                      <div className="row-trailing">
+                        <div style={{ textAlign: 'right' }}>
+                          <div className="sub" style={{ fontSize: '0.72rem' }}>
+                            未払い
+                          </div>
+                          <div className="num amount-val">{yen(cardUnpaid(card, data.transactions))}</div>
                         </div>
+                        <IconChevronRight size={15} className="row-chevron" />
                       </div>
                     </button>
                   );
@@ -366,7 +434,10 @@ export function Home() {
                   const points = pointsInvested(a, data.transactions);
                   const waiting = awaitingTrade(a.id, data.recurrings, data.accounts, data.transactions, todayDate);
                   return (
-                    <button className="row" key={a.id} onClick={() => navigate(historyLink({ accountId: a.id }))}>
+                    <button type="button" className="row" key={a.id} onClick={() => navigate(historyLink({ accountId: a.id }))}>
+                      <span className="row-icon">
+                        <AccountTypeIcon type={a.type} size={17} />
+                      </span>
                       <div className="main">
                         <div className="title">{a.name}</div>
                         <div className="sub num">積立元本の累計{points > 0 && `(うちポイント ${yen(points)})`}</div>
@@ -376,15 +447,18 @@ export function Home() {
                           </div>
                         )}
                       </div>
-                      <div className="num">
-                        {yen(accountBalance(a, data.transactions))}
-                        <span className="muted"> ›</span>
+                      <div className="row-trailing">
+                        <span className="num amount-val">{yen(accountBalance(a, data.transactions))}</span>
+                        <IconChevronRight size={15} className="row-chevron" />
                       </div>
                     </button>
                   );
                 })}
                 {plans.map(({ rec, next }) => (
-                  <Link className="row" key={rec.id} to="/settings/recurrings" style={{ color: 'inherit', textDecoration: 'none' }}>
+                  <Link className="row" key={rec.id} to="/settings/recurrings">
+                    <span className="row-icon">
+                      <IconCalendar size={17} />
+                    </span>
                     <div className="main">
                       <div className="title">
                         {rec.name}・次は{formatInvestMonth(next!.month)}
@@ -396,16 +470,25 @@ export function Home() {
                         約定 {formatDate(next!.tradeDate)}予定{next!.paymentDate && `・カード引落 ${formatDate(next!.paymentDate)}`}
                       </div>
                     </div>
-                    {rec.template.amount !== undefined && <div className="num">{yen(rec.template.amount)}</div>}
+                    <div className="row-trailing">
+                      {rec.template.amount !== undefined && <span className="num amount-val">{yen(rec.template.amount)}</span>}
+                      <IconChevronRight size={15} className="row-chevron" />
+                    </div>
                   </Link>
                 ))}
                 {unsettled > 0 && (
-                  <Link className="row" to="/reports" style={{ color: 'inherit', textDecoration: 'none' }}>
+                  <Link className="row" to="/reports">
+                    <span className="row-icon">
+                      <IconWallet size={17} />
+                    </span>
                     <div className="main">
                       <div className="title">精算待ちの立替</div>
                       <div className="sub">出張費など、まだ入金されていない分</div>
                     </div>
-                    <div className="num">{yen(unsettled)}</div>
+                    <div className="row-trailing">
+                      <span className="num amount-val">{yen(unsettled)}</span>
+                      <IconChevronRight size={15} className="row-chevron" />
+                    </div>
                   </Link>
                 )}
               </div>
@@ -413,11 +496,13 @@ export function Home() {
           )}
 
           <div className="actions">
-            <Link className="btn small" to="/settings/check" style={{ textDecoration: 'none' }}>
-              記録漏れをチェック
+            <Link className="btn small" to="/settings/check">
+              <IconChecklist size={16} />
+              <span>記録漏れをチェック</span>
             </Link>
-            <Link className="btn small" to="/settings/reconcile" style={{ textDecoration: 'none' }}>
-              残高を照合する
+            <Link className="btn small" to="/settings/reconcile">
+              <IconScale size={16} />
+              <span>残高を照合する</span>
             </Link>
           </div>
         </div>

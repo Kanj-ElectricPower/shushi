@@ -1,6 +1,24 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { AmountInput } from '../components/AmountInput';
+import {
+  AccountTypeIcon,
+  IconActivity,
+  IconArrowDown,
+  IconArrowUp,
+  IconBackup,
+  IconBolt,
+  IconCalendar,
+  IconCategory,
+  IconChecklist,
+  IconChevronLeft,
+  IconChevronRight,
+  IconScale,
+  IconTag,
+  IconTarget,
+  IconTrendUp,
+  IconWallet,
+} from '../components/Icons';
 import { InvestScheduleTable } from '../components/InvestScheduleTable';
 import {
   Field,
@@ -65,18 +83,26 @@ import {
   type TxTemplate,
 } from '../domain/types';
 
-const SECTIONS: { id: string; name: string; hint: string }[] = [
-  { id: 'accounts', name: '口座・カード', hint: '銀行、交通系IC、QR決済、カードの締め日・引落日' },
-  { id: 'categories', name: 'カテゴリ', hint: '支出を「何に払ったか」で分ける' },
-  { id: 'tags', name: '目的タグ', hint: '支出を「何のためか」で分ける' },
-  { id: 'sources', name: '収入源', hint: 'バイト先、所得区分、源泉徴収の有無' },
-  { id: 'recurrings', name: '定期予定', hint: 'お小遣い、NISA積立、サブスクなど' },
-  { id: 'quick', name: 'クイック入力ボタン', hint: 'ホームに並べるよく使う支出' },
-  { id: 'walls', name: '年収の壁', hint: '年間の所得集計で目安にする金額' },
-  { id: 'check', name: '記録漏れチェック', hint: 'Claudeが読み取ったカード・Suicaの明細と記録を突き合わせる' },
-  { id: 'reconcile', name: '残高照合', hint: '実際の残高との差額を確認して調整' },
-  { id: 'backup', name: 'バックアップ', hint: '書き出し・読み込み・初期化' },
-  { id: 'diagnostics', name: '動作チェック', hint: '保存が終わらないときの診断' },
+type SettingGroup = 'basic' | 'automation' | 'tools';
+
+const SETTING_GROUPS: { id: SettingGroup; label: string }[] = [
+  { id: 'basic', label: '基本設定' },
+  { id: 'automation', label: '入力と予定' },
+  { id: 'tools', label: 'チェックとデータ管理' },
+];
+
+const SECTIONS: { id: string; name: string; hint: string; group: SettingGroup; icon: ReactNode }[] = [
+  { id: 'accounts', name: '口座・カード', hint: '銀行、交通系IC、QR決済、カードの締め日・引落日', group: 'basic', icon: <IconWallet size={18} /> },
+  { id: 'categories', name: 'カテゴリ', hint: '支出を「何に払ったか」で分ける', group: 'basic', icon: <IconCategory size={18} /> },
+  { id: 'tags', name: '目的タグ', hint: '支出を「何のためか」で分ける', group: 'basic', icon: <IconTag size={18} /> },
+  { id: 'sources', name: '収入源', hint: 'バイト先、所得区分、源泉徴収の有無', group: 'basic', icon: <IconTrendUp size={18} /> },
+  { id: 'recurrings', name: '定期予定', hint: 'お小遣い、NISA積立、サブスクなど', group: 'automation', icon: <IconCalendar size={18} /> },
+  { id: 'quick', name: 'クイック入力ボタン', hint: 'ホームに並べるよく使う支出', group: 'automation', icon: <IconBolt size={18} /> },
+  { id: 'walls', name: '年収の壁', hint: '年間の所得集計で目安にする金額', group: 'automation', icon: <IconTarget size={18} /> },
+  { id: 'check', name: '記録漏れチェック', hint: '自動取り込み・明細ファイルと記録を突き合わせる', group: 'tools', icon: <IconChecklist size={18} /> },
+  { id: 'reconcile', name: '残高照合', hint: '実際の残高との差額を確認して調整', group: 'tools', icon: <IconScale size={18} /> },
+  { id: 'backup', name: 'バックアップ', hint: '書き出し・読み込み・初期化', group: 'tools', icon: <IconBackup size={18} /> },
+  { id: 'diagnostics', name: '動作チェック', hint: '保存が終わらないときの診断', group: 'tools', icon: <IconActivity size={18} /> },
 ];
 
 const nextOrder = (list: { order: number }[]) => Math.max(-1, ...list.map((x) => x.order)) + 1;
@@ -141,26 +167,28 @@ function ListCard<T extends { id: string }>({
       )}
       {items.map((item, i) => (
         <div className="row tight" key={item.id}>
-          <button className="rowmain" onClick={() => onSelect(item)}>
+          <button type="button" className="rowmain" onClick={() => onSelect(item)}>
             {render(item)}
           </button>
           {items.length > 1 && (
             <div className="reorder">
               <button
+                type="button"
                 className="btn small"
                 disabled={i === 0}
                 aria-label={`${label(item)}を上へ`}
                 onClick={() => void moveItem(table, items, i, -1)}
               >
-                ↑
+                <IconArrowUp size={15} />
               </button>
               <button
+                type="button"
                 className="btn small"
                 disabled={i === items.length - 1}
                 aria-label={`${label(item)}を下へ`}
                 onClick={() => void moveItem(table, items, i, 1)}
               >
-                ↓
+                <IconArrowDown size={15} />
               </button>
             </div>
           )}
@@ -444,19 +472,24 @@ function AccountsSection() {
         onSelect={setEditing}
         empty="口座がありません。"
         render={(a) => (
-          <div className="main">
-            <div className="title">
-              {a.name}
-              {a.archived && <span className="badge">不使用</span>}
+          <>
+            <span className={`row-icon${a.archived ? ' is-muted' : ''}`}>
+              <AccountTypeIcon type={a.type} size={17} />
+            </span>
+            <div className="main">
+              <div className="title">
+                {a.name}
+                {a.archived && <span className="badge badge--neutral">不使用</span>}
+              </div>
+              <div className="sub">
+                {ACCOUNT_TYPE_LABEL[a.type]}
+                {a.type === 'card' &&
+                  (a.closingDay && a.paymentDay
+                    ? `・${nameOf(DAY_OPTIONS, String(a.closingDay))}締め ${nameOf(OFFSET_OPTIONS, String(a.paymentMonthOffset ?? 1))}${nameOf(DAY_OPTIONS, String(a.paymentDay))}払い${(a.paymentShift ?? 'next') === 'none' ? '' : `(休日は${nameOf(SHIFT_OPTIONS, a.paymentShift ?? 'next')})`}`
+                    : '・締め日と引落日が未設定')}
+              </div>
             </div>
-            <div className="sub">
-              {ACCOUNT_TYPE_LABEL[a.type]}
-              {a.type === 'card' &&
-                (a.closingDay && a.paymentDay
-                  ? `・${nameOf(DAY_OPTIONS, String(a.closingDay))}締め ${nameOf(OFFSET_OPTIONS, String(a.paymentMonthOffset ?? 1))}${nameOf(DAY_OPTIONS, String(a.paymentDay))}払い${(a.paymentShift ?? 'next') === 'none' ? '' : `(休日は${nameOf(SHIFT_OPTIONS, a.paymentShift ?? 'next')})`}`
-                  : '・締め日と引落日が未設定')}
-            </div>
-          </div>
+          </>
         )}
       />
       <button className="btn block" onClick={() => setEditing('new')}>
@@ -1370,22 +1403,35 @@ export function Settings() {
   const { user, logout } = useAuth();
   const syncStatus = useSyncStatus();
   const current = SECTIONS.find((s) => s.id === section);
+  const avatarInitial = (user.email?.[0] ?? 'U').toUpperCase();
+  const syncDotClass = !syncStatus.online ? 'sync-dot is-offline' : syncStatus.pendingWrites > 0 ? 'sync-dot is-pending' : 'sync-dot';
+
   if (!current) {
     return (
       <>
         <h1>設定</h1>
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-            <div className="main">
-              <div className="title">{user.email ?? 'ログイン中'}</div>
-              <div className="sub">
-                {syncStatus.online
-                  ? syncStatus.pendingWrites > 0
-                    ? `同期中（残り ${syncStatus.pendingWrites}件）`
-                    : syncStatus.lastSyncedAt
-                      ? `同期済み（${new Date(syncStatus.lastSyncedAt).toLocaleTimeString('ja-JP')}）`
-                      : 'オンライン'
-                  : `オフライン中${syncStatus.pendingWrites > 0 ? `（未送信 ${syncStatus.pendingWrites}件）` : ''}`}
+          <div className="account-banner">
+            <div className="account-banner-left">
+              <div className="avatar-circle" aria-hidden="true">
+                {avatarInitial}
+              </div>
+              <div className="main">
+                <div className="title" style={{ fontWeight: 600 }}>
+                  {user.email ?? 'ログイン中'}
+                </div>
+                <div className="sync-pill">
+                  <span className={syncDotClass} aria-hidden="true" />
+                  <span>
+                    {syncStatus.online
+                      ? syncStatus.pendingWrites > 0
+                        ? `同期中（残り ${syncStatus.pendingWrites}件）`
+                        : syncStatus.lastSyncedAt
+                          ? `同期済み（${new Date(syncStatus.lastSyncedAt).toLocaleTimeString('ja-JP')}）`
+                          : 'オンライン'
+                      : `オフライン中${syncStatus.pendingWrites > 0 ? `（未送信 ${syncStatus.pendingWrites}件）` : ''}`}
+                  </span>
+                </div>
               </div>
             </div>
             <button
@@ -1399,25 +1445,34 @@ export function Settings() {
             </button>
           </div>
         </div>
-        <div className="card flush">
-          {SECTIONS.map((s) => (
-            <Link className="row" key={s.id} to={`/settings/${s.id}`} style={{ color: 'inherit', textDecoration: 'none' }}>
-              <div className="main">
-                <div className="title">{s.name}</div>
-                <div className="sub title">{s.hint}</div>
-              </div>
-              <span className="muted">›</span>
-            </Link>
-          ))}
-        </div>
-        <p className="sub">この版の作成日時: {__BUILD_INFO__}</p>
+        {SETTING_GROUPS.map((group) => (
+          <section key={group.id}>
+            <h2>{group.label}</h2>
+            <div className="card flush">
+              {SECTIONS.filter((s) => s.group === group.id).map((s) => (
+                <Link className="row" key={s.id} to={`/settings/${s.id}`}>
+                  <span className="row-icon">{s.icon}</span>
+                  <div className="main">
+                    <div className="title">{s.name}</div>
+                    <div className="sub title">{s.hint}</div>
+                  </div>
+                  <IconChevronRight size={16} className="row-chevron" />
+                </Link>
+              ))}
+            </div>
+          </section>
+        ))}
+        <p className="sub" style={{ marginTop: 18 }}>
+          この版の作成日時: {__BUILD_INFO__}
+        </p>
       </>
     );
   }
   return (
     <>
       <Link className="back" to="/settings">
-        ‹ 設定
+        <IconChevronLeft size={16} />
+        <span>設定</span>
       </Link>
       <h1>{current.name}</h1>
       {current.id === 'accounts' && <AccountsSection />}

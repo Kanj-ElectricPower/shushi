@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { IconBrandMark, IconGoogle } from '../components/Icons';
 import { getFirebaseClient } from '../db/firebase';
 import { startSync } from '../db/schema';
 
@@ -196,26 +197,44 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const standaloneUrl = typeof window !== 'undefined' ? window.location.href : '/';
 
+  const brandHeader = (
+    <div className="auth-brand">
+      <span className="auth-brand-icon">
+        <IconBrandMark size={34} />
+      </span>
+      <h1>収支管理</h1>
+    </div>
+  );
+
   if (status.phase === 'loading' || status.phase === 'verifying') {
     return (
-      <main className="app">
-        <h1>収支管理</h1>
-        <p className="muted">読み込み中…</p>
+      <main className="auth-shell">
+        <div className="auth-card">
+          {brandHeader}
+          <div className="loading-state" role="status" style={{ padding: '24px 0' }}>
+            <div className="spinner" aria-hidden="true" />
+            <p className="muted" style={{ margin: 0 }}>
+              読み込み中…
+            </p>
+          </div>
+        </div>
       </main>
     );
   }
 
   if (status.phase === 'config_error') {
     return (
-      <main className="app">
-        <h1>収支管理</h1>
-        <div className="card">
+      <main className="auth-shell">
+        <div className="auth-card">
+          {brandHeader}
           <p className="error" role="alert">
             {status.message}
           </p>
-          <button type="button" className="btn block" onClick={() => window.location.reload()}>
-            再読み込み
-          </button>
+          <div className="actions">
+            <button type="button" className="btn block" onClick={() => window.location.reload()}>
+              再読み込み
+            </button>
+          </div>
         </div>
       </main>
     );
@@ -223,23 +242,40 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   if (status.phase === 'signed_out') {
     return (
-      <main className="app">
-        <h1>収支管理</h1>
-        <div className="card">
-          <p>スマホとPCで同じ収支データを同期して使うための専用アプリです。</p>
-          <p className="sub">許可された Google アカウントでログインしてください。</p>
+      <main className="auth-shell">
+        <div className="auth-card">
+          {brandHeader}
+          <p className="auth-lead">スマホとPCで同じ収支データを同期して使うための専用アプリです。</p>
+          <p className="sub" style={{ marginTop: 0 }}>
+            許可された Google アカウントでログインしてください。
+          </p>
           {status.error && (
             <p className="error" role="alert">
               {status.error}
             </p>
           )}
-          <div className="actions">
+          <div className="actions" style={{ marginTop: 18 }}>
             <button type="button" className="btn primary block" disabled={signingIn} onClick={() => void signIn()}>
-              {signingIn ? 'ログイン中…' : 'Google でログイン'}
+              {!signingIn && (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 24,
+                    height: 24,
+                    borderRadius: '50%',
+                    background: '#ffffff',
+                  }}
+                >
+                  <IconGoogle size={15} />
+                </span>
+              )}
+              <span>{signingIn ? 'ログイン中…' : 'Google でログイン'}</span>
             </button>
           </div>
           {(inEmbeddedFrame || status.showOpenInBrowser) && (
-            <p className="sub" style={{ marginTop: 12 }}>
+            <p className="sub" style={{ marginTop: 14, marginBottom: 0 }}>
               ログイン画面が開かない場合は{' '}
               <a href={standaloneUrl} target="_blank" rel="noopener noreferrer">
                 ブラウザで開いてログイン
@@ -254,16 +290,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   if (status.phase === 'denied') {
     return (
-      <main className="app">
-        <h1>収支管理</h1>
-        <div className="card">
+      <main className="auth-shell">
+        <div className="auth-card">
+          {brandHeader}
           <p className="error" role="alert">
             この Google アカウントにはアクセス権限がありません。
           </p>
           {status.user.email && <p className="sub">現在のログイン: {status.user.email}</p>}
           {status.reason && <p className="sub">{status.reason}</p>}
           <p className="sub">許可されたアカウントでログインし直してください。</p>
-          <div className="actions">
+          <div className="actions" style={{ marginTop: 16 }}>
             <button type="button" className="btn block" onClick={() => void logout()}>
               ログアウトして別のアカウントを選ぶ
             </button>

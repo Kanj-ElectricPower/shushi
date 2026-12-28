@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { IconAlert, IconUpload } from '../components/Icons';
 import { Field, Select, markStatementCheck, nameOf, signedYen, toast, useBusy, useData, yen } from '../components/ui';
 import {
   addStatementIgnored,
@@ -146,7 +147,20 @@ const describeColumns = (c: StatementFileColumns) =>
 
 /** 口座の残高への影響を、出ていくものは支出の色、入るものは収入の色で出す。 */
 function Amount({ value }: { value: number }) {
-  return <div className={`num ${value < 0 ? 'expense' : 'income'}`}>{signedYen(value)}</div>;
+  return <div className={`num amount-val ${value < 0 ? 'expense' : 'income'}`}>{signedYen(value)}</div>;
+}
+
+function rowTypeBadgeClass(type: RowResult['row']['type']): string {
+  switch (type) {
+    case 'transfer':
+    case 'charge':
+      return 'badge badge--accent';
+    case 'refund':
+    case 'deposit':
+      return 'badge badge--income';
+    default:
+      return 'badge badge--neutral';
+  }
 }
 
 function RowHead({ r }: { r: RowResult }) {
@@ -154,9 +168,9 @@ function RowHead({ r }: { r: RowResult }) {
     <>
       <div className="title">
         {formatDate(r.row.date)} {r.row.label}
-        <span className="badge">{ROW_TYPE_LABEL[r.row.type]}</span>
+        <span className={rowTypeBadgeClass(r.row.type)}>{ROW_TYPE_LABEL[r.row.type]}</span>
         {r.row.stage === 'preliminary' && <span className="badge">速報</span>}
-        {r.row.stalePreliminary && <span className="badge">取消か金額変更の可能性</span>}
+        {r.row.stalePreliminary && <span className="badge badge--danger">取消か金額変更の可能性</span>}
       </div>
       <div className="sub title">
         {r.row.description || (r.row.stage === 'preliminary' ? '(店名は確報で反映されます)' : '(内容の記載なし)')}
@@ -567,46 +581,58 @@ export function StatementCheckSection() {
   return (
     <>
       {ingestStale && ingestMeta?.lastReceivedAt && (
-        <div className="notice" role="alert">
-          カード利用通知の自動取り込みが54時間以上届いていません（最終受信: {formatDateTime(ingestMeta.lastReceivedAt)}）。定期実行スクリプトの動作や権限を確認してください。
+        <div className="notice notice--danger" role="alert">
+          <span className="notice-icon">
+            <IconAlert size={18} />
+          </span>
+          <div className="notice-body">
+            カード利用通知の自動取り込みが54時間以上届いていません（最終受信: {formatDateTime(ingestMeta.lastReceivedAt)}）。定期実行スクリプトの動作や権限を確認してください。
+          </div>
         </div>
       )}
 
       {unparsedList.length > 0 && (
-        <div className="notice" role="alert">
-          <strong>読み取れなかった通知メールが {unparsedList.length} 件あります</strong>
-          <ul className="plainlist">
-            {unparsedList.map((u) => (
-              <li key={u.hash}>
-                {formatDate(u.receivedDate)} {u.cardKey}（
-                {u.reason === 'unknown_subject' ? '設定外の件名・件名変更の可能性' : '書式外のため推測せず除外'}）
-              </li>
-            ))}
-          </ul>
-          <div className="actions" style={{ marginTop: 6 }}>
-            <button
-              type="button"
-              className="btn small"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await dismissUnparsedHashes(unparsedList.map((u) => u.hash));
-                  toast('未読取の通知を確認済みにしました');
-                })
-              }
-            >
-              確認済みにする
-            </button>
+        <div className="notice notice--danger" role="alert">
+          <span className="notice-icon">
+            <IconAlert size={18} />
+          </span>
+          <div className="notice-body">
+            <strong>読み取れなかった通知メールが {unparsedList.length} 件あります</strong>
+            <ul className="plainlist">
+              {unparsedList.map((u) => (
+                <li key={u.hash}>
+                  {formatDate(u.receivedDate)} {u.cardKey}（
+                  {u.reason === 'unknown_subject' ? '設定外の件名・件名変更の可能性' : '書式外のため推測せず除外'}）
+                </li>
+              ))}
+            </ul>
+            <div className="actions" style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                className="btn small"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await dismissUnparsedHashes(unparsedList.map((u) => u.hash));
+                    toast('未読取の通知を確認済みにしました');
+                  })
+                }
+              >
+                確認済みにする
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       <details className="card flush fold">
         <summary>
-          カード通知の自動取り込み
-          {ingestMeta?.lastReceivedAt ? `（最終受信 ${formatDateTime(ingestMeta.lastReceivedAt)}）` : '（未受信）'}
+          <span>
+            カード通知の自動取り込み
+            {ingestMeta?.lastReceivedAt ? `（最終受信 ${formatDateTime(ingestMeta.lastReceivedAt)}）` : '（未受信）'}
+          </span>
         </summary>
-        <div style={{ padding: '8px 14px 12px' }}>
+        <div style={{ padding: '10px 16px 14px' }}>
           <div className="sub">
             {ingestMeta?.lastReceivedAt
               ? `最終受信: ${formatDateTime(ingestMeta.lastReceivedAt)}${
@@ -626,7 +652,7 @@ export function StatementCheckSection() {
                   <button
                     type="button"
                     key={kw}
-                    className="chip"
+                    className="chip chip-compact"
                     disabled={busy}
                     onClick={() => void run(() => removeTransferKeyword(kw))}
                     title="クリックして削除"
@@ -645,7 +671,14 @@ export function StatementCheckSection() {
                 value={keywordInput}
                 onChange={(e) => setKeywordInput(e.target.value)}
                 placeholder="例: チャージ、積立"
-                style={{ flex: 1, minHeight: 44, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 10 }}
+                style={{
+                  flex: 1,
+                  minHeight: 42,
+                  padding: '8px 12px',
+                  border: '1px solid var(--line-strong)',
+                  borderRadius: 12,
+                  background: 'var(--surface)',
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
@@ -661,68 +694,72 @@ export function StatementCheckSection() {
         </div>
       </details>
 
-      <p className="sub">
-        自動取り込みされたカード利用通知のほか、貼り付けたテキストや明細ファイル（カードのCSV・SuicaのPDF）をこの端末の中で記録と突き合わせて、記録漏れの候補を出します。明細ファイルや記録の内容は外に送信しません。
-      </p>
-      {!text && files.length === 0 && autoRows.length === 0 && (
-        <ol className="sub steps">
-          <li>カード利用通知の自動取り込みが届くのを待つか、明細のテキストを用意する</li>
-          <li>テキストがあれば下の欄に貼り付ける</li>
-          <li>カードの明細CSVやSuicaの明細PDFは「明細ファイルを読み込む」から選ぶ</li>
-        </ol>
-      )}
-      <Field label="明細テキストの貼り付け">
-        <textarea rows={5} value={text} onChange={(e) => changeText(e.target.value)} placeholder="ここに貼り付け" spellCheck={false} />
-      </Field>
-      <div className="actions" style={{ marginTop: 0 }}>
-        <button type="button" className="btn small" onClick={() => void paste()}>
-          クリップボードから貼り付け
-        </button>
-        <button type="button" className="btn small" disabled={busy} onClick={() => fileInput.current?.click()}>
-          明細ファイルを読み込む
-        </button>
-        {text && (
-          <button type="button" className="btn small" onClick={() => changeText('')}>
-            クリア
-          </button>
+      <div className="card">
+        <p className="sub" style={{ marginTop: 0 }}>
+          自動取り込みされたカード利用通知のほか、貼り付けたテキストや明細ファイル（カードのCSV・SuicaのPDF）をこの端末の中で記録と突き合わせて、記録漏れの候補を出します。明細ファイルや記録の内容は外に送信しません。
+        </p>
+        {!text && files.length === 0 && autoRows.length === 0 && (
+          <ol className="sub steps">
+            <li>カード利用通知の自動取り込みが届くのを待つか、明細のテキストを用意する</li>
+            <li>テキストがあれば下の欄に貼り付ける</li>
+            <li>カードの明細CSVやSuicaの明細PDFは「明細ファイルを読み込む」から選ぶ</li>
+          </ol>
         )}
-      </div>
-      <input
-        ref={fileInput}
-        type="file"
-        accept=".csv,.pdf,text/*,application/vnd.ms-excel,application/pdf"
-        multiple
-        hidden
-        onChange={(e) => {
-          const selected = e.target.files ? Array.from(e.target.files) : [];
-          e.target.value = '';
-          if (selected.length > 0) void run(() => readFileList(selected));
-        }}
-      />
-      <div
-        role="button"
-        tabIndex={0}
-        className={`dropzone${dragging ? ' active' : ''}`}
-        onClick={() => !busy && fileInput.current?.click()}
-        onKeyDown={(e) => {
-          if ((e.key === 'Enter' || e.key === ' ') && !busy) {
+        <Field label="明細テキストの貼り付け">
+          <textarea rows={4} value={text} onChange={(e) => changeText(e.target.value)} placeholder="ここに貼り付け" spellCheck={false} />
+        </Field>
+        <div className="actions" style={{ marginTop: 0 }}>
+          <button type="button" className="btn small" onClick={() => void paste()}>
+            クリップボードから貼り付け
+          </button>
+          <button type="button" className="btn small" disabled={busy} onClick={() => fileInput.current?.click()}>
+            明細ファイルを読み込む
+          </button>
+          {text && (
+            <button type="button" className="btn small" onClick={() => changeText('')}>
+              クリア
+            </button>
+          )}
+        </div>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".csv,.pdf,text/*,application/vnd.ms-excel,application/pdf"
+          multiple
+          hidden
+          onChange={(e) => {
+            const selected = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (selected.length > 0) void run(() => readFileList(selected));
+          }}
+        />
+        <div
+          role="button"
+          tabIndex={0}
+          className={`dropzone${dragging ? ' active' : ''}`}
+          onClick={() => !busy && fileInput.current?.click()}
+          onKeyDown={(e) => {
+            if ((e.key === 'Enter' || e.key === ' ') && !busy) {
+              e.preventDefault();
+              fileInput.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
             e.preventDefault();
-            fileInput.current?.click();
-          }
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragging(false);
-          const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
-          if (dropped.length > 0) void run(() => readFileList(dropped));
-        }}
-      >
-        明細ファイル（CSV・Suica PDF）をここにドラッグ＆ドロップ（またはクリックして選択・端末内だけで読み込みます）
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+            if (dropped.length > 0) void run(() => readFileList(dropped));
+          }}
+        >
+          <IconUpload size={22} />
+          <span>明細ファイル（CSV・Suica PDF）をドラッグ＆ドロップ、またはクリックして選択</span>
+          <span className="sub">ファイルは端末内だけで読み込みます</span>
+        </div>
       </div>
 
       {pendingFile && (
@@ -737,11 +774,16 @@ export function StatementCheckSection() {
           </p>
           {pendingFile.result.warnings && pendingFile.result.warnings.length > 0 && (
             <div className="notice" style={{ marginBottom: 8 }}>
-              <ul className="plainlist">
-                {pendingFile.result.warnings.map((w, idx) => (
-                  <li key={idx}>{w}</li>
-                ))}
-              </ul>
+              <span className="notice-icon">
+                <IconAlert size={18} />
+              </span>
+              <div className="notice-body">
+                <ul className="plainlist" style={{ margin: 0 }}>
+                  {pendingFile.result.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
             </div>
           )}
           <Field label="口座">
@@ -754,13 +796,18 @@ export function StatementCheckSection() {
       )}
 
       {fileError && (
-        <div className="notice" style={{ marginTop: 12 }}>
-          「{fileError.name}」を読み込めませんでした({fileError.error.error})。
-          {fileError.error.firstRow && <>ファイルの最初の行:「{fileError.error.firstRow.slice(0, 10).join(', ')}」</>}
-          <div className="actions" style={{ marginTop: 6 }}>
-            <button type="button" className="btn small" onClick={() => setFileError(undefined)}>
-              閉じる
-            </button>
+        <div className="notice notice--danger" style={{ marginTop: 12 }}>
+          <span className="notice-icon">
+            <IconAlert size={18} />
+          </span>
+          <div className="notice-body">
+            「{fileError.name}」を読み込めませんでした({fileError.error.error})。
+            {fileError.error.firstRow && <>ファイルの最初の行:「{fileError.error.firstRow.slice(0, 10).join(', ')}」</>}
+            <div className="actions" style={{ marginTop: 6 }}>
+              <button type="button" className="btn small" onClick={() => setFileError(undefined)}>
+                閉じる
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -769,17 +816,22 @@ export function StatementCheckSection() {
         <div className="card" style={{ marginTop: 12 }}>
           <strong>読み込んだ明細ファイル</strong>
           {files.map((f) => (
-            <div key={f.id} style={{ marginTop: 8 }}>
-              <div className="sub">
+            <div key={f.id} style={{ marginTop: 10 }}>
+              <div className="sub" style={{ marginBottom: 4 }}>
                 {f.name}: {describeFile(f.rows)}
               </div>
               {f.warnings && f.warnings.length > 0 && (
                 <div className="notice" style={{ margin: '6px 0' }}>
-                  <ul className="plainlist">
-                    {f.warnings.map((w, idx) => (
-                      <li key={idx}>{w}</li>
-                    ))}
-                  </ul>
+                  <span className="notice-icon">
+                    <IconAlert size={18} />
+                  </span>
+                  <div className="notice-body">
+                    <ul className="plainlist" style={{ margin: 0 }}>
+                      {f.warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               )}
               <div className="grid2">
@@ -799,14 +851,19 @@ export function StatementCheckSection() {
 
       {parsed.errors.length > 0 && (
         <div className="notice" style={{ marginTop: 12 }}>
-          読み取れなかった行があります(この行は突き合わせていません)。
-          <ul className="plainlist">
-            {parsed.errors.map((e) => (
-              <li key={e.line}>
-                {e.line}行目: {e.reason}「{e.text}」
-              </li>
-            ))}
-          </ul>
+          <span className="notice-icon">
+            <IconAlert size={18} />
+          </span>
+          <div className="notice-body">
+            読み取れなかった行があります(この行は突き合わせていません)。
+            <ul className="plainlist" style={{ marginBottom: 0 }}>
+              {parsed.errors.map((e) => (
+                <li key={e.line}>
+                  {e.line}行目: {e.reason}「{e.text}」
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       )}
       {text.trim() && !hasResult && parsed.errors.length === 0 && <p className="muted">貼り付けたテキストから、読み取れる明細がありませんでした。</p>}
@@ -826,12 +883,31 @@ export function StatementCheckSection() {
       {hasResult && (
         <>
           <div className="card" style={{ marginTop: 12 }}>
-            <div>
-              <strong>明細 {visibleRows.length}件</strong>: 記録済み {matched.length}・記録漏れの候補 {missing.length}
-              {ignored.length > 0 && `・無視 ${ignored.length}`}
-              {beforeStart.length > 0 && `・対象外 ${beforeStart.length}`}
-              {unmappedRows.length > 0 && `・口座未設定 ${unmappedRows.length}`}
+            <div className="stat-grid">
+              <div className="stat-tile">
+                <div className="stat-tile-label">明細合計</div>
+                <div className="stat-tile-value">{visibleRows.length}件</div>
+              </div>
+              <div className={`stat-tile${missing.length > 0 ? ' is-highlight' : ''}`}>
+                <div className="stat-tile-label">記録漏れ候補</div>
+                <div className="stat-tile-value">{missing.length}件</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-tile-label">記録済み</div>
+                <div className="stat-tile-value">{matched.length}件</div>
+              </div>
             </div>
+            {(ignored.length > 0 || beforeStart.length > 0 || unmappedRows.length > 0) && (
+              <div className="sub" style={{ marginBottom: 4 }}>
+                {[
+                  ignored.length > 0 ? `無視 ${ignored.length}件` : '',
+                  beforeStart.length > 0 ? `対象外 ${beforeStart.length}件` : '',
+                  unmappedRows.length > 0 ? `口座未設定 ${unmappedRows.length}件` : '',
+                ]
+                  .filter(Boolean)
+                  .join('・')}
+              </div>
+            )}
             {result.duplicates > 0 && (
               <div className="sub">複数の取り込み元（自動取り込み・貼り付け・明細ファイル）に重なる{result.duplicates}件は、1件として数えています。</div>
             )}
@@ -847,7 +923,7 @@ export function StatementCheckSection() {
                 支払元: {labeled.map((a) => `${a.statementLabel}=${a.name}`).join('、')}
               </div>
             )}
-            <details>
+            <details style={{ marginTop: 6 }}>
               <summary className="sub">チェックの開始日: {formatDate(startDate)}</summary>
               <p className="sub">
                 この日より前の明細は、記録を始める前の利用(開始時点の残高・未払い額に入っている分)として対象外にします。最初は、最初に記録を入力した日です。
@@ -876,13 +952,15 @@ export function StatementCheckSection() {
                   <strong>
                     {accountName(b.accountId)}の残高({formatDate(b.balance.date)}の終わり)
                   </strong>
-                  <div className="num">
+                  <div className="num amount-val" style={{ marginTop: 4 }}>
                     明細 {yen(b.balance.amount)} / アプリ {yen(b.appBalance!)}
                   </div>
                   {diff === 0 ? (
-                    <p className="sub">一致しています。</p>
+                    <p className="sub" style={{ marginBottom: 0 }}>
+                      一致しています。
+                    </p>
                   ) : (
-                    <p className="sub">
+                    <p className="sub" style={{ marginBottom: 0 }}>
                       {diff < 0
                         ? `アプリの方が ${yen(-diff)} 多くなっています(記録していない支出があるかもしれません)。`
                         : `アプリの方が ${yen(diff)} 少なくなっています(記録していないチャージや、多く記録した支出があるかもしれません)。`}
@@ -900,15 +978,19 @@ export function StatementCheckSection() {
 
           <h2>記録漏れの候補({missing.length}件)</h2>
           {missing.length === 0 ? (
-            <p className="muted">{visibleRows.length > 0 ? '記録漏れの候補はありません。' : '突き合わせる明細がありません。'}</p>
+            <div className="card">
+              <p className="muted" style={{ margin: 0, textAlign: 'center' }}>
+                {visibleRows.length > 0 ? '記録漏れの候補はありません。' : '突き合わせる明細がありません。'}
+              </p>
+            </div>
           ) : (
             <>
               {bulkEligible.length > 0 && (
-                <div className="card" style={{ marginBottom: 12 }}>
-                  <div className="sub">
-                    一括承認できる候補: {bulkEligible.length}件（カテゴリや移動先が自動で決まっている候補のみ。似た記録あり・速報・定期予定は対象外）
+                <div className="bulk-card">
+                  <div className="sub" style={{ color: 'var(--info-text)' }}>
+                    <strong>一括承認できる候補: {bulkEligible.length}件</strong>（カテゴリや移動先が自動で決まっている候補のみ。似た記録あり・速報・定期予定は対象外）
                   </div>
-                  <div className="actions" style={{ marginTop: 8 }}>
+                  <div className="actions" style={{ marginTop: 10 }}>
                     <button type="button" className="btn small" disabled={busy} onClick={toggleAllBulk}>
                       {allBulkSelected ? '選択を解除' : `対象 ${bulkEligible.length}件をすべて選択`}
                     </button>
@@ -927,17 +1009,15 @@ export function StatementCheckSection() {
                       .map((b) => `${b.label} ${b.count}件`)
                       .join('、');
                     return (
-                      <div className="notice" style={{ marginTop: 10 }}>
+                      <div className="card-subtle">
                         <div>
-                          <strong>
-                            {preview.entries.length}件をまとめて記録に登録しますか？
-                          </strong>
+                          <strong>{preview.entries.length}件をまとめて記録に登録しますか？</strong>
                         </div>
                         <div className="sub" style={{ marginTop: 4 }}>
                           内訳: {breakdown}
                           {preview.mergedPairs > 0 && `（振替とチャージの重複 ${preview.mergedPairs}組は1件に統合）`}
                         </div>
-                        <div className="actions" style={{ marginTop: 8 }}>
+                        <div className="actions" style={{ marginTop: 10 }}>
                           <button
                             type="button"
                             className="btn small primary"
@@ -1077,7 +1157,9 @@ export function StatementCheckSection() {
 
           {matched.length > 0 && (
             <details className="card flush fold">
-              <summary>記録済み({matched.length}件)</summary>
+              <summary>
+                <span>記録済み({matched.length}件)</span>
+              </summary>
               {matched.map((r) => (
                 <div className="row" key={r.row.line}>
                   <div className="main">
@@ -1092,14 +1174,18 @@ export function StatementCheckSection() {
 
           {ignored.length > 0 && (
             <details className="card flush fold">
-              <summary>無視した明細({ignored.length}件)</summary>
+              <summary>
+                <span>無視した明細({ignored.length}件)</span>
+              </summary>
               {ignored.map((r) => (
                 <div className="row" key={r.row.line}>
                   <div className="main">
                     <RowHead r={r} />
-                    <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => unignore(r))}>
-                      戻す
-                    </button>
+                    <div className="actions" style={{ marginTop: 6 }}>
+                      <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => unignore(r))}>
+                        戻す
+                      </button>
+                    </div>
                   </div>
                   <Amount value={r.effect} />
                 </div>
@@ -1109,7 +1195,9 @@ export function StatementCheckSection() {
 
           {beforeStart.length > 0 && (
             <details className="card flush fold">
-              <summary>開始日より前の明細(対象外 {beforeStart.length}件)</summary>
+              <summary>
+                <span>開始日より前の明細(対象外 {beforeStart.length}件)</span>
+              </summary>
               {beforeStart.map((r) => (
                 <div className="row" key={r.row.line}>
                   <div className="main">

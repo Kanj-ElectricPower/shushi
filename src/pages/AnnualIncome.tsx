@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { IconAlert, IconChevronLeft, IconChevronRight } from '../components/Icons';
 import { nameOf, useData, yen } from '../components/ui';
 import { today } from '../domain/dates';
 import { taxableYear } from '../domain/summary';
@@ -15,12 +16,14 @@ export function AnnualIncome() {
   return (
     <>
       <div className="monthnav">
-        <button className="btn small" onClick={() => setYear(year - 1)} aria-label="前の年">
-          ‹ 前年
+        <button type="button" className="btn small" onClick={() => setYear(year - 1)} aria-label="前の年">
+          <IconChevronLeft size={16} />
+          <span>前年</span>
         </button>
         <strong>{year}年(1〜12月に入金)</strong>
-        <button className="btn small" onClick={() => setYear(year + 1)} aria-label="次の年">
-          翌年 ›
+        <button type="button" className="btn small" onClick={() => setYear(year + 1)} aria-label="次の年">
+          <span>翌年</span>
+          <IconChevronRight size={16} />
         </button>
       </div>
 
@@ -36,16 +39,21 @@ export function AnnualIncome() {
           </div>
           <div>
             <div className="label">合計</div>
-            <div className="value">{yen(y.taxable)}</div>
+            <div className="value income">{yen(y.taxable)}</div>
           </div>
         </div>
-        <p className="sub num" style={{ margin: '8px 0 0' }}>
+        <p className="sub num" style={{ margin: '10px 0 0' }}>
           源泉徴収額の合計 {yen(y.withholding)}
         </p>
       </div>
       {y.missingGross > 0 && (
         <div className="notice">
-          源泉徴収ありの収入のうち {y.missingGross} 件は額面が未入力のため、手取り額で数えています(実際より少なく出ます)。履歴から開いて額面を入れてください。
+          <span className="notice-icon">
+            <IconAlert size={18} />
+          </span>
+          <div className="notice-body">
+            源泉徴収ありの収入のうち {y.missingGross} 件は額面が未入力のため、手取り額で数えています(実際より少なく出ます)。履歴から開いて額面を入れてください。
+          </div>
         </div>
       )}
 
@@ -58,22 +66,28 @@ export function AnnualIncome() {
         </div>
       ) : (
         <div className="card">
-          {data.incomeWalls.map((w) => {
+          {data.incomeWalls.map((w, idx) => {
             const value = w.basis === 'salary' ? y.salary : y.taxable;
             const over = value > w.amount;
             const pct = w.amount > 0 ? Math.min(100, (value / w.amount) * 100) : 100;
+            const pctLabel = w.amount > 0 ? Math.round((value / w.amount) * 100) : 100;
             return (
-              <div key={w.id} style={{ marginBottom: 14 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                  <span>
-                    {w.name} <span className="sub">{yen(w.amount)}</span>
+              <div key={w.id} style={{ marginBottom: idx === data.incomeWalls.length - 1 ? 0 : 16 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+                  <span style={{ fontWeight: 600 }}>
+                    {w.name} <span className="sub num">{yen(w.amount)}</span>
                   </span>
-                  <span className={`num ${over ? 'expense' : ''}`}>{over ? `${yen(value - w.amount)} 超過` : `あと ${yen(w.amount - value)}`}</span>
+                  <span className={`num amount-val ${over ? 'expense' : ''}`}>
+                    {over ? `${yen(value - w.amount)} 超過` : `あと ${yen(w.amount - value)}`}
+                  </span>
                 </div>
                 <div className="bar">
                   <div style={{ width: `${pct}%`, background: over ? 'var(--expense)' : undefined }} />
                 </div>
-                <div className="sub">{WALL_BASIS_LABEL[w.basis]}と比較</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
+                  <span className="sub">{WALL_BASIS_LABEL[w.basis]}と比較</span>
+                  <span className="sub num">{pctLabel}%</span>
+                </div>
               </div>
             );
           })}
@@ -99,7 +113,7 @@ export function AnnualIncome() {
                   <td>{m.month}月</td>
                   <td>{m.salary ? yen(m.salary) : '-'}</td>
                   <td>{m.misc ? yen(m.misc) : '-'}</td>
-                  <td>{yen(cumulative)}</td>
+                  <td style={{ fontWeight: 600 }}>{yen(cumulative)}</td>
                 </tr>
               );
             })}
@@ -127,7 +141,7 @@ export function AnnualIncome() {
                   <td>{nameOf(data.incomeSources, r.sourceId)}</td>
                   <td>{yen(r.gross)}</td>
                   <td>{yen(r.withholding)}</td>
-                  <td>{yen(r.net)}</td>
+                  <td style={{ fontWeight: 600 }}>{yen(r.net)}</td>
                 </tr>
               ))}
             </tbody>
