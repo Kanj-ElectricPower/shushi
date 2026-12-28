@@ -15,6 +15,8 @@ export interface FileStatementRow {
   amount: number;
   type: Extract<RowType, 'use' | 'refund' | 'charge'>;
   description: string;
+  /** 読み取り時のカテゴリ候補（例: 食費、交通費） */
+  categoryHint?: string;
 }
 
 /** 読み取りに使った列の見出し(読み込むときに見せる) */

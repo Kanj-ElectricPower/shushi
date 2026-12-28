@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { checkStatement } from './statement';
+import { checkStatement, guessCategory } from './statement';
 import { importedRows, type ImportedStatementFile } from './statementFile';
 import { parseSuicaPdfItems, toStatementFileResult, type PdfTextItem } from './suicaPdfParser';
-import type { Account } from './types';
+import type { Account, Category } from './types';
 
 /** テスト用の架空モバイルSuica PDF 1ページ分の座標付きテキストを生成する */
 function buildHeaderItems(page: number, y = 689): PdfTextItem[] {
@@ -99,9 +99,9 @@ describe('Suica PDF 座標パーサ', () => {
     expect(parsed.unparsed).toHaveLength(0);
     expect(parsed.warnings).toHaveLength(0);
     expect(parsed.rows).toEqual([
-      { date: '2026-12-20', amount: 540, type: 'use', description: '物販' },
-      { date: '2026-12-21', amount: 208, type: 'use', description: '東京→新宿' },
-      { date: '2026-12-22', amount: 220, type: 'use', description: 'バス等 テストバス' },
+      { date: '2026-12-20', amount: 540, type: 'use', description: '物販', categoryHint: '食費' },
+      { date: '2026-12-21', amount: 208, type: 'use', description: '東京→新宿', categoryHint: '交通費' },
+      { date: '2026-12-22', amount: 220, type: 'use', description: 'バス等 テストバス', categoryHint: '交通費' },
       { date: '2026-12-23', amount: 3000, type: 'charge', description: 'VIEW モバイル' },
     ]);
   });
@@ -120,7 +120,7 @@ describe('Suica PDF 座標パーサ', () => {
     expect('error' in parsed).toBe(false);
     if ('error' in parsed) return;
 
-    expect(parsed.rows).toEqual([{ date: '2026-12-20', amount: 300, type: 'use', description: '物販' }]);
+    expect(parsed.rows).toEqual([{ date: '2026-12-20', amount: 300, type: 'use', description: '物販', categoryHint: '食費' }]);
     expect(parsed.unparsed).toHaveLength(3);
     expect(parsed.warnings).toHaveLength(1);
     expect(parsed.warnings[0]).toContain('読み取れなかった行が 3件あります');
@@ -253,9 +253,9 @@ describe('Suica PDF 座標パーサ', () => {
     expect(parsed.unparsed).toHaveLength(0);
     expect(parsed.warnings).toHaveLength(0);
     expect(parsed.rows).toEqual([
-      { date: '2026-12-20', amount: 540, type: 'use', description: '物販' },
-      { date: '2026-12-21', amount: 208, type: 'use', description: '東京→新宿' },
-      { date: '2026-12-22', amount: 220, type: 'use', description: 'バス等 テストバス' },
+      { date: '2026-12-20', amount: 540, type: 'use', description: '物販', categoryHint: '食費' },
+      { date: '2026-12-21', amount: 208, type: 'use', description: '東京→新宿', categoryHint: '交通費' },
+      { date: '2026-12-22', amount: 220, type: 'use', description: 'バス等 テストバス', categoryHint: '交通費' },
       { date: '2026-12-23', amount: 3000, type: 'charge', description: 'VIEW モバイル' },
     ]);
   });
@@ -284,8 +284,41 @@ describe('Suica PDF 座標パーサ', () => {
     expect('error' in parsed).toBe(false);
     if ('error' in parsed) return;
 
-    expect(parsed.rows).toEqual([{ date: '2026-12-18', amount: 178, type: 'use', description: '渋谷→品川' }]);
+    expect(parsed.rows).toEqual([{ date: '2026-12-18', amount: 178, type: 'use', description: '渋谷→品川', categoryHint: '交通費' }]);
     expect(parsed.unparsed).toHaveLength(1);
     expect(parsed.unparsed[0].kind).toBe('*入');
+  });
+
+  it('物販は2,000円以下のみ食費・2,001円以上は候補なし、電車とバスは交通費が初期値になる', () => {
+    const items: PdfTextItem[] = [
+      ...buildChromeItems(1, { issueDate: '2026/12/28', count: 4 }),
+      ...buildHeaderItems(1, 689),
+      ...buildRowItems(1, 677.9, { month: '12', day: '20', type1: '物販', amount: '-2,000' }),
+      ...buildRowItems(1, 667.0, { month: '12', day: '21', type1: '物販', amount: '-2,001' }),
+      ...buildRowItems(1, 656.1, { month: '12', day: '22', type1: '入', place1: '東京', type2: '出', place2: '品川', amount: '-178' }),
+      ...buildRowItems(1, 645.2, { month: '12', day: '23', type1: 'バス等', place1: 'テストバス', amount: '-220' }),
+    ];
+    const parsed = parseSuicaPdfItems(items, '2026-12-28');
+    expect('error' in parsed).toBe(false);
+    if ('error' in parsed) return;
+
+    const suica: Account = { id: 'acc-suica', name: 'モバイルSuica', type: 'ic', openingBalance: 0, order: 1 };
+    const categories: Category[] = [
+      { id: 'cat-food', name: '食費', order: 0 },
+      { id: 'cat-transit', name: '交通費', order: 1 },
+    ];
+    const imported: ImportedStatementFile = {
+      id: 'f-cat',
+      name: 'cat.pdf',
+      accountId: suica.id,
+      layout: 'suica-pdf:v1',
+      importedAt: Date.now(),
+      rows: parsed.rows,
+    };
+    const rows = importedRows([imported], [suica]);
+    expect(guessCategory(rows[0], suica, [], categories)).toEqual({ categoryId: 'cat-food' });
+    expect(guessCategory(rows[1], suica, [], categories)).toEqual({});
+    expect(guessCategory(rows[2], suica, [], categories)).toEqual({ categoryId: 'cat-transit' });
+    expect(guessCategory(rows[3], suica, [], categories)).toEqual({ categoryId: 'cat-transit' });
   });
 });

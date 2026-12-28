@@ -352,19 +352,30 @@ export function parseSuicaPdfItems(items: PdfTextItem[], todayDate: string): Sui
           });
           continue;
         }
+        const absAmount = Math.abs(signedAmount);
         let description = type1Raw;
+        let categoryHint: string | undefined;
         if (type1Norm === '物販') {
           description = place1Raw ? `物販 ${place1Raw}` : '物販';
+          if (absAmount <= 2000) categoryHint = '食費';
         } else if (type1Norm === '入' || type1Norm === '*入') {
           if ((type2Norm === '出' || type2Norm === '*出') && place1Raw && place2Raw) {
             description = `${place1Raw}→${place2Raw}`;
           } else {
             description = [type1Raw, place1Raw, type2Raw, place2Raw].filter(Boolean).join(' ');
           }
+          categoryHint = '交通費';
         } else {
           description = [type1Raw, place1Raw].filter(Boolean).join(' ');
+          categoryHint = '交通費';
         }
-        rows.push({ date, amount: Math.abs(signedAmount), type: 'use', description });
+        rows.push({
+          date,
+          amount: absAmount,
+          type: 'use',
+          description,
+          ...(categoryHint ? { categoryHint } : {}),
+        });
       } else if (isChargeKind(type1Norm)) {
         if (signedAmount < 0) {
           unparsed.push({
