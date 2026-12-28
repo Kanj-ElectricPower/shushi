@@ -51,7 +51,7 @@ const CHARGE_KINDS = new Set([
 ]);
 
 /** 確認済みの利用系種別（NFKC正規化後） */
-const USE_KINDS = new Set(['物販', '入', 'バス等', 'バス']);
+const USE_KINDS = new Set(['物販', '入', '*入', 'バス等', 'バス']);
 
 const cleanToken = (s: string) => s.normalize('NFKC').replace(/\s+/g, '');
 const tidyCell = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').replace(/\|/g, '/').trim();
@@ -355,8 +355,8 @@ export function parseSuicaPdfItems(items: PdfTextItem[], todayDate: string): Sui
         let description = type1Raw;
         if (type1Norm === '物販') {
           description = place1Raw ? `物販 ${place1Raw}` : '物販';
-        } else if (type1Norm === '入') {
-          if (type2Norm === '出' && place1Raw && place2Raw) {
+        } else if (type1Norm === '入' || type1Norm === '*入') {
+          if ((type2Norm === '出' || type2Norm === '*出') && place1Raw && place2Raw) {
             description = `${place1Raw}→${place2Raw}`;
           } else {
             description = [type1Raw, place1Raw, type2Raw, place2Raw].filter(Boolean).join(' ');

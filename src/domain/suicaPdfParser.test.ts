@@ -272,4 +272,20 @@ describe('Suica PDF 座標パーサ', () => {
     expect(parsed.error).toContain('未知種別');
     expect(parsed.error).toContain('未対応の種別');
   });
+
+  it('*入（および全角＊入）のマイナス金額は通常の電車利用として読み取り、プラス金額は推測せず除外する', () => {
+    const items: PdfTextItem[] = [
+      ...buildChromeItems(1, { issueDate: '2026/12/28', count: 2 }),
+      ...buildHeaderItems(1, 689),
+      ...buildRowItems(1, 677.9, { month: '12', day: '18', type1: '*入', place1: '渋谷', type2: '出', place2: '品川', amount: '-178' }),
+      ...buildRowItems(1, 667.0, { month: '12', day: '19', type1: '＊入', place1: '上野', type2: '出', place2: '東京', amount: '+168' }),
+    ];
+    const parsed = parseSuicaPdfItems(items, '2026-12-28');
+    expect('error' in parsed).toBe(false);
+    if ('error' in parsed) return;
+
+    expect(parsed.rows).toEqual([{ date: '2026-12-18', amount: 178, type: 'use', description: '渋谷→品川' }]);
+    expect(parsed.unparsed).toHaveLength(1);
+    expect(parsed.unparsed[0].kind).toBe('*入');
+  });
 });
