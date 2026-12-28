@@ -22,9 +22,13 @@ export function IconBrandMark({ size = 28, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true" className={className}>
       <rect width="32" height="32" rx="9" fill="currentColor" />
-      <rect x="7.5" y="17.5" width="4.2" height="8" rx="1.4" fill="var(--on-accent)" fillOpacity="0.68" />
-      <rect x="13.9" y="12.5" width="4.2" height="13" rx="1.4" fill="var(--on-accent)" fillOpacity="0.86" />
-      <rect x="20.3" y="7" width="4.2" height="18.5" rx="1.4" fill="var(--on-accent)" />
+      <circle cx="16" cy="16" r="10.5" fill="var(--on-accent)" fillOpacity="0.09" stroke="var(--on-accent)" strokeOpacity="0.26" strokeWidth="1" />
+      <g stroke="var(--on-accent)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10.8 9.2 16 15.9 21.2 9.2" />
+        <path d="M16 15.9v7.1" />
+        <path d="M11.6 16.9h8.8" />
+        <path d="M11.6 20h8.8" strokeOpacity="0.78" />
+      </g>
     </svg>
   );
 }
