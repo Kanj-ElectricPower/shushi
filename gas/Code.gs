@@ -236,7 +236,11 @@ function getHeaderValue_(headers, targetName) {
 
 function decodeBase64UrlUtf8_(data) {
   if (!data) return '';
-  var cleaned = String(data).replace(/\s+/g, '');
+  if (Array.isArray(data) || (typeof data === 'object' && typeof data.length === 'number')) {
+    if (data.length === 0) return '';
+    return Utilities.newBlob(data).getDataAsString('UTF-8');
+  }
+  var cleaned = String(data).replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_');
   if (!cleaned) return '';
   var bytes = Utilities.base64DecodeWebSafe(cleaned);
   return Utilities.newBlob(bytes).getDataAsString('UTF-8');
@@ -263,12 +267,15 @@ function extractPlainBodyFromPayload_(payload) {
     if (!part) return;
     var mime = String(part.mimeType || '').toLowerCase();
     if (part.body && part.body.data) {
-      if (mime === 'text/plain') {
-        plainParts.push(decodeBase64UrlUtf8_(part.body.data));
-      } else if (mime === 'text/html') {
-        htmlParts.push(decodeBase64UrlUtf8_(part.body.data));
-      } else if (!part.parts && mime === '') {
-        plainParts.push(decodeBase64UrlUtf8_(part.body.data));
+      var decoded = decodeBase64UrlUtf8_(part.body.data);
+      if (decoded) {
+        if (mime === 'text/plain') {
+          plainParts.push(decoded);
+        } else if (mime === 'text/html') {
+          htmlParts.push(decoded);
+        } else if (!part.parts && mime === '') {
+          plainParts.push(decoded);
+        }
       }
     }
     if (part.parts && part.parts.length) {

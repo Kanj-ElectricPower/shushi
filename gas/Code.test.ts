@@ -20,6 +20,7 @@ interface MockMessage {
   date: Date;
   body: string;
   multipart?: boolean;
+  bodyEncoding?: 'bytes' | 'base64url';
 }
 
 interface FetchOptions {
@@ -39,20 +40,30 @@ function encodeBase64Url(text: string): string {
     .replace(/=+$/g, '');
 }
 
+function encodeSignedBytes(text: string): number[] {
+  const buf = Buffer.from(text, 'utf8');
+  return Array.from(buf, (b) => (b > 127 ? b - 256 : b));
+}
+
+function encodePartData(text: string, mode: 'bytes' | 'base64url' = 'bytes'): number[] | string {
+  return mode === 'base64url' ? encodeBase64Url(text) : encodeSignedBytes(text);
+}
+
 function toGmailApiMessage(m: MockMessage) {
   const headers = [
     { name: 'From', value: m.from },
     { name: 'Subject', value: m.subject },
     { name: 'Date', value: m.date.toUTCString() },
   ];
-  const encodedBody = encodeBase64Url(m.body);
+  const mode = m.bodyEncoding ?? 'bytes';
+  const encodedBody = encodePartData(m.body, mode);
   const payload = m.multipart
     ? {
         mimeType: 'multipart/alternative',
         headers,
         parts: [
           { mimeType: 'text/plain', body: { data: encodedBody } },
-          { mimeType: 'text/html', body: { data: encodeBase64Url(`<p>${m.body}</p>`) } },
+          { mimeType: 'text/html', body: { data: encodePartData(`<p>${m.body}</p>`, mode) } },
         ],
       }
     : {
@@ -112,6 +123,9 @@ function createGasRuntime({
         return Array.from(buf, (b) => (b > 127 ? b - 256 : b));
       },
       base64DecodeWebSafe(input: string) {
+        if (typeof input !== 'string' || !/^[A-Za-z0-9\-_=]+$/.test(input)) {
+          throw new Error('文字列をデコードできませんでした。');
+        }
         const b64 = input.replace(/-/g, '+').replace(/_/g, '/');
         const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
         const buf = Buffer.from(b64 + pad, 'base64');
@@ -634,5 +648,33 @@ describe('gas/Code.gs parsers, unknown_subject detection, dry-run logging, and r
     expect(rt.store.INITIAL_BACKFILL_DONE).toBe('true');
     expect(rt.fetchCalls).toHaveLength(2);
     expect(await scopedStore.listPendingStatements()).toHaveLength(1);
+  });
+
+  it('Gmail APIのpart.body.dataがバイト配列でもBase64url文字列でも正しくデコードして抽出する', () => {
+    const recentDate = new Date(Date.now() - 1 * 86400000);
+    const messages: MockMessage[] = [
+      {
+        id: 'enc-bytes',
+        from: 'card1@example.test',
+        subject: FICTIONAL_PROPS.CARD1_SUBJECT_REGULAR,
+        date: recentDate,
+        body: '【ご利用日時(日本時間)】　2026/12/27 10:00\n【ご利用金額】　1,100円\n【ご利用先】　バイト配列商店',
+        multipart: true,
+        bodyEncoding: 'bytes',
+      },
+      {
+        id: 'enc-b64url',
+        from: 'card1@example.test',
+        subject: FICTIONAL_PROPS.CARD1_SUBJECT_REGULAR,
+        date: recentDate,
+        body: '【ご利用日時(日本時間)】　2026/12/27 11:00\n【ご利用金額】　2,200円\n【ご利用先】　ベース64商店',
+        multipart: true,
+        bodyEncoding: 'base64url',
+      },
+    ];
+    const rt = createGasRuntime({ props: FICTIONAL_PROPS, messages });
+    const stats = rt.sandbox.testDryRun() as { parsedMessages: number; unparsedMessages: number };
+    expect(stats.parsedMessages).toBe(2);
+    expect(stats.unparsedMessages).toBe(0);
   });
 });
