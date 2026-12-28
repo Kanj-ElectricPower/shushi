@@ -1,4 +1,4 @@
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, Ref } from 'react';
 import { countSignificant, formatAmount, normalizeAmount, positionAfter } from '../domain/amount';
 
 /**
@@ -12,6 +12,7 @@ export function AmountInput({
   className,
   placeholder,
   autoFocus,
+  inputRef,
 }: {
   value: string;
   onChange: (raw: string) => void;
@@ -19,6 +20,7 @@ export function AmountInput({
   className?: string;
   placeholder?: string;
   autoFocus?: boolean;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
     const el = e.target;
@@ -35,6 +37,7 @@ export function AmountInput({
 
   return (
     <input
+      ref={inputRef}
       type="text"
       inputMode="numeric"
       autoComplete="off"

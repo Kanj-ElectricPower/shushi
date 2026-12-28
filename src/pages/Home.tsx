@@ -2,9 +2,17 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AmountInput } from '../components/AmountInput';
 import { Field, lastBackupAt, lastStatementCheckAt, parseAmount, signedYen, toast, useBusy, useData, yen } from '../components/ui';
-import { addAccountSkipped, addRecurringSkipped, newId, saveTx } from '../db/schema';
+import {
+  addAccountSkipped,
+  addRecurringSkipped,
+  newId,
+  removeAccountSkipped,
+  removeRecurringSkipped,
+  saveTx,
+} from '../db/schema';
 import { accountBalance, cardUnpaid, effectiveBalance, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
+import { historyLink } from '../domain/history';
 import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
 import { isComplete, lastRecurringAmount, pendingItems, type PendingItem } from '../domain/recurring';
 import { monthSummary, unsettledReimbursables } from '../domain/summary';
@@ -89,248 +97,280 @@ export function Home() {
   const skip = async (item: PendingItem) => {
     if (!window.confirm(`${formatDate(item.date)}の「${item.name}」をスキップしますか？`)) return;
     if (item.cardId) {
-      await addAccountSkipped(item.cardId, item.recurringDate);
+      const cardId = item.cardId;
+      const recurringDate = item.recurringDate;
+      await addAccountSkipped(cardId, recurringDate);
+      toast('スキップしました', 'ok', {
+        label: '元に戻す',
+        onClick: async () => {
+          await removeAccountSkipped(cardId, recurringDate);
+          toast('スキップを取り消しました');
+        },
+      });
     } else {
-      await addRecurringSkipped(item.recurringId, item.recurringDate);
+      const recurringId = item.recurringId;
+      const recurringDate = item.recurringDate;
+      await addRecurringSkipped(recurringId, recurringDate);
+      toast('スキップしました', 'ok', {
+        label: '元に戻す',
+        onClick: async () => {
+          await removeRecurringSkipped(recurringId, recurringDate);
+          toast('スキップを取り消しました');
+        },
+      });
     }
-    toast('スキップしました');
   };
 
   return (
     <>
       <h1>{formatMonth(month)}の収支</h1>
-      <div className="card">
-        <div className="summary">
-          <div>
-            <div className="label">収入</div>
-            <div className="value income">{yen(summary.income)}</div>
-          </div>
-          <div>
-            <div className="label">支出</div>
-            <div className="value expense">{yen(summary.expense)}</div>
-          </div>
-          <div>
-            <div className="label">収支</div>
-            <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
-          </div>
-        </div>
-        {(summary.adjustment !== 0 || summary.reimbursementDiff !== 0) && (
-          <div className="sub" style={{ marginTop: 8 }}>
-            収支には{summary.adjustment !== 0 && ` 不明金 ${signedYen(summary.adjustment)}`}
-            {summary.reimbursementDiff !== 0 && ` 立替精算の差額 ${signedYen(summary.reimbursementDiff)}`} を含みます
-          </div>
-        )}
-      </div>
-
-      {/* カードがなければ残高の合計と同じ額になるので出さない */}
-      {money.length > 0 && cards.length > 0 && (
-        <div className="card">
-          <div className="headline">
-            <span>実質残高</span>
-            <strong className={effective.net < 0 ? 'expense' : undefined}>{yen(effective.net)}</strong>
-          </div>
-          <div className="sub">
-            <span className="num">残高の合計 {yen(effective.money)}</span> <span className="num">− カードの未払い {yen(effective.unpaid)}</span>
-          </div>
-          <div className="sub">NISAと現金は含みません。</div>
-        </div>
-      )}
-
-      {backupDue && (
-        <div className="notice">
-          {lastBackup ? `バックアップを${BACKUP_REMIND_DAYS}日以上書き出していません。` : 'まだバックアップを書き出していません。'}
-          念のため<Link to="/settings/backup">設定 → バックアップ</Link>から手元にも保管してください。
-        </div>
-      )}
-
-      {checkDue && (
-        <div className="notice">
-          前回の記録漏れチェックから{CHECK_REMIND_DAYS}日以上たちました。Claudeにカード・Suicaの明細を読み取ってもらい、
-          <Link to="/settings/check">記録漏れチェック</Link>に貼り付けてください。
-        </div>
-      )}
-
-      {money.length === 0 && (
-        <div className="notice">
-          銀行口座・交通系IC・QR決済がまだ登録されていません。<Link to="/settings/accounts">設定 → 口座・カード</Link>
-          から登録すると残高を管理できます。
-        </div>
-      )}
-
-      {pending.length > 0 && (
-        <>
-          <h2>未確定の予定</h2>
-          <div className="card flush">
-            {pending.map((item) => (
-              <div className="row" key={item.key}>
-                <div className="main">
-                  <div className="title">
-                    {item.name}
-                    {item.invest && `(${formatInvestMonth(item.invest.month)})`}
-                  </div>
-                  <div className="sub num">
-                    {formatDate(item.date)}
-                    {item.invest && ' カード利用'}・
-                    {item.template.amount
-                      ? yen(item.template.amount)
-                      : previousAmount(item) !== undefined
-                        ? `金額未定(前回 ${yen(previousAmount(item)!)})`
-                        : '金額未設定'}
-                  </div>
-                  {item.invest && <div className="sub">約定 {formatDate(item.invest.tradeDate)}予定</div>}
-                  {item.askPoints && isComplete(item.template) && (
-                    <div style={{ marginTop: 6 }}>
-                      <Field label="うちポイント利用分(使っていなければ空欄)">
-                        <AmountInput
-                          value={pointsInput[item.key] ?? ''}
-                          onChange={(v) => setPointsInput((prev) => ({ ...prev, [item.key]: v }))}
-                          placeholder="0"
-                        />
-                      </Field>
-                    </div>
-                  )}
-                  <div className="actions" style={{ marginTop: 6 }}>
-                    {isComplete(item.template) && (
-                      <button className="btn small primary" disabled={busy} onClick={() => void run(() => confirm(item))}>
-                        確定
-                      </button>
-                    )}
-                    <button className="btn small" onClick={() => edit(item)}>
-                      {isComplete(item.template) ? '修正して確定' : '入力して確定'}
-                    </button>
-                    <button className="btn small" disabled={busy} onClick={() => void run(() => skip(item))}>
-                      スキップ
-                    </button>
-                  </div>
-                </div>
+      <div className="pc-grid">
+        <div>
+          <div className="card">
+            <div className="summary">
+              <div>
+                <div className="label">収入</div>
+                <div className="value income">{yen(summary.income)}</div>
               </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      {data.quickButtons.length > 0 && (
-        <>
-          <h2>クイック入力</h2>
-          <div className="quick">
-            {data.quickButtons.map((q) => (
-              <button
-                key={q.id}
-                className="btn"
-                onClick={() => navigate('/entry', { state: { initial: q.template, title: q.label } satisfies EntryState })}
-              >
-                {q.label}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {money.length > 0 && (
-        <>
-          <h2>残高</h2>
-          <div className="card flush">
-            {money.map((a) => (
-              <div className="row" key={a.id}>
-                <div className="main title">{a.name}</div>
-                <div className="num">{yen(accountBalance(a, data.transactions))}</div>
+              <div>
+                <div className="label">支出</div>
+                <div className="value expense">{yen(summary.expense)}</div>
               </div>
-            ))}
-            <div className="row">
-              <div className="main sub">合計</div>
-              <div className="num">{yen(effective.money)}</div>
+              <div>
+                <div className="label">収支</div>
+                <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
+              </div>
             </div>
-          </div>
-        </>
-      )}
-
-      {cards.length > 0 && (
-        <>
-          <h2>クレジットカード</h2>
-          <div className="card flush">
-            {cards.map((card) => {
-              const next = nextCardPayment(card, data.transactions, todayDate);
-              return (
-                <div className="row" key={card.id}>
-                  <div className="main">
-                    <div className="title">{card.name}</div>
-                    <div className="sub num">
-                      {!card.closingDay || !card.paymentDay
-                        ? '締め日・引落日が未設定'
-                        : next
-                          ? `次回引落 ${formatDate(next.paymentDate)} ${yen(next.amount)}`
-                          : '引落予定なし'}
-                    </div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="sub">未払い</div>
-                    <div className="num">{yen(cardUnpaid(card, data.transactions))}</div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
-
-      {(nisa.length > 0 || plans.length > 0 || unsettled > 0) && (
-        <>
-          <h2>その他</h2>
-          <div className="card flush">
-            {nisa.map((a) => {
-              const points = pointsInvested(a, data.transactions);
-              const waiting = awaitingTrade(a.id, data.recurrings, data.accounts, data.transactions, todayDate);
-              return (
-                <div className="row" key={a.id}>
-                  <div className="main">
-                    <div className="title">{a.name}</div>
-                    <div className="sub num">積立元本の累計{points > 0 && `(うちポイント ${yen(points)})`}</div>
-                    {waiting.firstTrade && (
-                      <div className="sub num">
-                        うち約定待ち {yen(waiting.amount)}({formatDate(waiting.firstTrade)}約定予定)
-                      </div>
-                    )}
-                  </div>
-                  <div className="num">{yen(accountBalance(a, data.transactions))}</div>
-                </div>
-              );
-            })}
-            {plans.map(({ rec, next }) => (
-              <Link className="row" key={rec.id} to="/settings/recurrings" style={{ color: 'inherit', textDecoration: 'none' }}>
-                <div className="main">
-                  <div className="title">
-                    {rec.name}・次は{formatInvestMonth(next!.month)}
-                  </div>
-                  <div className="sub">
-                    申込締切 {formatDate(next!.deadline)}・ポイント減算 {formatDate(next!.pointsDate)}・カード利用 {formatDate(next!.chargeDate)}
-                  </div>
-                  <div className="sub">
-                    約定 {formatDate(next!.tradeDate)}予定{next!.paymentDate && `・カード引落 ${formatDate(next!.paymentDate)}`}
-                  </div>
-                </div>
-                {rec.template.amount !== undefined && <div className="num">{yen(rec.template.amount)}</div>}
-              </Link>
-            ))}
-            {unsettled > 0 && (
-              <Link className="row" to="/reports" style={{ color: 'inherit', textDecoration: 'none' }}>
-                <div className="main">
-                  <div className="title">精算待ちの立替</div>
-                  <div className="sub">出張費など、まだ入金されていない分</div>
-                </div>
-                <div className="num">{yen(unsettled)}</div>
-              </Link>
+            {(summary.adjustment !== 0 || summary.reimbursementDiff !== 0) && (
+              <div className="sub" style={{ marginTop: 8 }}>
+                収支には{summary.adjustment !== 0 && ` 不明金 ${signedYen(summary.adjustment)}`}
+                {summary.reimbursementDiff !== 0 && ` 立替精算の差額 ${signedYen(summary.reimbursementDiff)}`} を含みます
+              </div>
             )}
           </div>
-        </>
-      )}
 
-      <div className="actions">
-        <Link className="btn small" to="/settings/check" style={{ textDecoration: 'none' }}>
-          記録漏れをチェック
-        </Link>
-        <Link className="btn small" to="/settings/reconcile" style={{ textDecoration: 'none' }}>
-          残高を照合する
-        </Link>
+          {/* カードがなければ残高の合計と同じ額になるので出さない */}
+          {money.length > 0 && cards.length > 0 && (
+            <div className="card">
+              <div className="headline">
+                <span>実質残高</span>
+                <strong className={effective.net < 0 ? 'expense' : undefined}>{yen(effective.net)}</strong>
+              </div>
+              <div className="sub">
+                <span className="num">残高の合計 {yen(effective.money)}</span> <span className="num">− カードの未払い {yen(effective.unpaid)}</span>
+              </div>
+              <div className="sub">NISAと現金は含みません。</div>
+            </div>
+          )}
+
+          {backupDue && (
+            <div className="notice">
+              {lastBackup ? `バックアップを${BACKUP_REMIND_DAYS}日以上書き出していません。` : 'まだバックアップを書き出していません。'}
+              念のため<Link to="/settings/backup">設定 → バックアップ</Link>から手元にも保管してください。
+            </div>
+          )}
+
+          {checkDue && (
+            <div className="notice">
+              前回の記録漏れチェックから{CHECK_REMIND_DAYS}日以上たちました。Claudeにカード・Suicaの明細を読み取ってもらい、
+              <Link to="/settings/check">記録漏れチェック</Link>に貼り付けてください。
+            </div>
+          )}
+
+          {money.length === 0 && (
+            <div className="notice">
+              銀行口座・交通系IC・QR決済がまだ登録されていません。<Link to="/settings/accounts">設定 → 口座・カード</Link>
+              から登録すると残高を管理できます。
+            </div>
+          )}
+
+          {pending.length > 0 && (
+            <>
+              <h2>未確定の予定</h2>
+              <div className="card flush">
+                {pending.map((item) => (
+                  <div className="row" key={item.key}>
+                    <div className="main">
+                      <div className="title">
+                        {item.name}
+                        {item.invest && `(${formatInvestMonth(item.invest.month)})`}
+                      </div>
+                      <div className="sub num">
+                        {formatDate(item.date)}
+                        {item.invest && ' カード利用'}・
+                        {item.template.amount
+                          ? yen(item.template.amount)
+                          : previousAmount(item) !== undefined
+                            ? `金額未定(前回 ${yen(previousAmount(item)!)})`
+                            : '金額未設定'}
+                      </div>
+                      {item.invest && <div className="sub">約定 {formatDate(item.invest.tradeDate)}予定</div>}
+                      {item.askPoints && isComplete(item.template) && (
+                        <div style={{ marginTop: 6 }}>
+                          <Field label="うちポイント利用分(使っていなければ空欄)">
+                            <AmountInput
+                              value={pointsInput[item.key] ?? ''}
+                              onChange={(v) => setPointsInput((prev) => ({ ...prev, [item.key]: v }))}
+                              placeholder="0"
+                            />
+                          </Field>
+                        </div>
+                      )}
+                      <div className="actions" style={{ marginTop: 6 }}>
+                        {isComplete(item.template) && (
+                          <button className="btn small primary" disabled={busy} onClick={() => void run(() => confirm(item))}>
+                            確定
+                          </button>
+                        )}
+                        <button className="btn small" onClick={() => edit(item)}>
+                          {isComplete(item.template) ? '修正して確定' : '入力して確定'}
+                        </button>
+                        <button className="btn small" disabled={busy} onClick={() => void run(() => skip(item))}>
+                          スキップ
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {data.quickButtons.length > 0 && (
+            <>
+              <h2>クイック入力</h2>
+              <div className="quick">
+                {data.quickButtons.map((q) => (
+                  <button
+                    key={q.id}
+                    className="btn"
+                    onClick={() => navigate('/entry', { state: { initial: q.template, title: q.label } satisfies EntryState })}
+                  >
+                    {q.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div>
+          {money.length > 0 && (
+            <>
+              <h2>残高</h2>
+              <div className="card flush">
+                {money.map((a) => (
+                  <button className="row" key={a.id} onClick={() => navigate(historyLink({ accountId: a.id }))}>
+                    <div className="main title">{a.name}</div>
+                    <div className="num">
+                      {yen(accountBalance(a, data.transactions))}
+                      <span className="muted"> ›</span>
+                    </div>
+                  </button>
+                ))}
+                <div className="row">
+                  <div className="main sub">合計</div>
+                  <div className="num">{yen(effective.money)}</div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {cards.length > 0 && (
+            <>
+              <h2>クレジットカード</h2>
+              <div className="card flush">
+                {cards.map((card) => {
+                  const next = nextCardPayment(card, data.transactions, todayDate);
+                  return (
+                    <button className="row" key={card.id} onClick={() => navigate(historyLink({ accountId: card.id }))}>
+                      <div className="main">
+                        <div className="title">{card.name}</div>
+                        <div className="sub num">
+                          {!card.closingDay || !card.paymentDay
+                            ? '締め日・引落日が未設定'
+                            : next
+                              ? `次回引落 ${formatDate(next.paymentDate)} ${yen(next.amount)}`
+                              : '引落予定なし'}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="sub">未払い</div>
+                        <div className="num">
+                          {yen(cardUnpaid(card, data.transactions))}
+                          <span className="muted"> ›</span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {(nisa.length > 0 || plans.length > 0 || unsettled > 0) && (
+            <>
+              <h2>その他</h2>
+              <div className="card flush">
+                {nisa.map((a) => {
+                  const points = pointsInvested(a, data.transactions);
+                  const waiting = awaitingTrade(a.id, data.recurrings, data.accounts, data.transactions, todayDate);
+                  return (
+                    <button className="row" key={a.id} onClick={() => navigate(historyLink({ accountId: a.id }))}>
+                      <div className="main">
+                        <div className="title">{a.name}</div>
+                        <div className="sub num">積立元本の累計{points > 0 && `(うちポイント ${yen(points)})`}</div>
+                        {waiting.firstTrade && (
+                          <div className="sub num">
+                            うち約定待ち {yen(waiting.amount)}({formatDate(waiting.firstTrade)}約定予定)
+                          </div>
+                        )}
+                      </div>
+                      <div className="num">
+                        {yen(accountBalance(a, data.transactions))}
+                        <span className="muted"> ›</span>
+                      </div>
+                    </button>
+                  );
+                })}
+                {plans.map(({ rec, next }) => (
+                  <Link className="row" key={rec.id} to="/settings/recurrings" style={{ color: 'inherit', textDecoration: 'none' }}>
+                    <div className="main">
+                      <div className="title">
+                        {rec.name}・次は{formatInvestMonth(next!.month)}
+                      </div>
+                      <div className="sub">
+                        申込締切 {formatDate(next!.deadline)}・ポイント減算 {formatDate(next!.pointsDate)}・カード利用 {formatDate(next!.chargeDate)}
+                      </div>
+                      <div className="sub">
+                        約定 {formatDate(next!.tradeDate)}予定{next!.paymentDate && `・カード引落 ${formatDate(next!.paymentDate)}`}
+                      </div>
+                    </div>
+                    {rec.template.amount !== undefined && <div className="num">{yen(rec.template.amount)}</div>}
+                  </Link>
+                ))}
+                {unsettled > 0 && (
+                  <Link className="row" to="/reports" style={{ color: 'inherit', textDecoration: 'none' }}>
+                    <div className="main">
+                      <div className="title">精算待ちの立替</div>
+                      <div className="sub">出張費など、まだ入金されていない分</div>
+                    </div>
+                    <div className="num">{yen(unsettled)}</div>
+                  </Link>
+                )}
+              </div>
+            </>
+          )}
+
+          <div className="actions">
+            <Link className="btn small" to="/settings/check" style={{ textDecoration: 'none' }}>
+              記録漏れをチェック
+            </Link>
+            <Link className="btn small" to="/settings/reconcile" style={{ textDecoration: 'none' }}>
+              残高を照合する
+            </Link>
+          </div>
+        </div>
       </div>
     </>
   );

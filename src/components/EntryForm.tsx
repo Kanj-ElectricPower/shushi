@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { DEVICE_ID, deleteTx, getDocMeta, newId, saveTx } from '../db/schema';
-import { formatDate, today } from '../domain/dates';
+import { DEVICE_ID, deleteTx, getDocMeta, newId, restoreDeletedTx, saveTx } from '../db/schema';
+import { addDays, formatDate, today } from '../domain/dates';
 import { formatInvestMonth, investMonthOf, investSchedule, sourceCard } from '../domain/invest';
 import { bookedDate, refundableAmount, refundsOf, unsettledReimbursables } from '../domain/summary';
 import type { Account, Tx, TxKind } from '../domain/types';
@@ -37,14 +37,17 @@ function rememberAccount(kind: TxKind, accountId: string) {
 export interface EntryFormProps {
   /** 新規入力の初期値(クイックボタン・定期予定) */
   initial?: Partial<Tx>;
+  /** 立替精算の新規入力時に最初から選択する立替支出 ID */
+  initialSettledIds?: string[];
   /** 編集する既存の記録 */
   editing?: Tx;
   onDone: () => void;
 }
 
-export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
+export function EntryForm({ initial, initialSettledIds, editing, onDone }: EntryFormProps) {
   const data = useData();
   const navigate = useNavigate();
+  const amountInputRef = useRef<HTMLInputElement>(null);
   const base: Partial<Tx> = editing ?? initial ?? {};
   // 返金の記録なら元の支出
   const isRefund = !!base.refundOf;
@@ -76,7 +79,9 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   const [tradeDate, setTradeDate] = useState(base.tradeDate ?? '');
   const [settleDate, setSettleDate] = useState(base.settleDate ?? '');
   const [settledIds, setSettledIds] = useState<string[]>(() =>
-    editing ? data.transactions.filter((t) => t.settledByTxId === editing.id).map((t) => t.id) : [],
+    editing
+      ? data.transactions.filter((t) => t.settledByTxId === editing.id).map((t) => t.id)
+      : (initialSettledIds ?? []),
   );
   const [error, setError] = useState('');
   const [openedUpdatedAt, setOpenedUpdatedAt] = useState<number | undefined>(() =>
@@ -173,7 +178,8 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     if (g !== undefined && !Number.isNaN(g) && !Number.isNaN(w)) setAmount(String(g - w));
   };
 
-  const submit = async () => {
+  const submit = async (keepOpen = false) => {
+    setError('');
     const value = amountValue;
     if (value === undefined || Number.isNaN(value) || (kind === 'adjustment' ? value === 0 : value <= 0)) {
       return setError(kind === 'adjustment' ? '金額を0以外の整数で入力してください' : '金額を1円以上の整数で入力してください');
@@ -239,6 +245,22 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     // 収入なら精算の紐付けを付け直す(立替精算以外に変えたときは外す)
     await saveTx(tx, kind === 'income' ? (isReimbursement ? settledIds : []) : editing?.kind === 'income' ? [] : undefined);
     if (accountId && !isBeforeStart && !isExpenseBeforeStart) rememberAccount(kind, accountId);
+    if (keepOpen && !editing) {
+      setAmount('');
+      setGross('');
+      setWithholding('');
+      setPoints('');
+      setMemo('');
+      setSeparateUse(false);
+      setUseDate('');
+      setBeforeStart(false);
+      setReimbursable(false);
+      setSettledIds([]);
+      toast('記録しました（続けて入力できます）');
+      window.scrollTo(0, 0);
+      setTimeout(() => amountInputRef.current?.focus(), 0);
+      return;
+    }
     toast(editing ? '変更を保存しました' : '記録しました');
     onDone();
   };
@@ -246,9 +268,38 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
   const remove = async () => {
     const message = refunds.length > 0 ? `この記録と、紐付いた返金の記録${refunds.length}件を削除しますか？` : 'この記録を削除しますか？';
     if (!editing || !window.confirm(message)) return;
-    await deleteTx(editing.id);
-    toast('削除しました');
+    const deletedTx = editing;
+    const deletedRefunds = [...refunds];
+    const prevSettledIds = data.transactions.filter((t) => t.settledByTxId === deletedTx.id).map((t) => t.id);
+    await deleteTx(deletedTx.id);
+    toast('削除しました', 'ok', {
+      label: '元に戻す',
+      onClick: async () => {
+        await restoreDeletedTx(deletedTx, deletedRefunds, prevSettledIds);
+        toast('削除を取り消しました');
+      },
+    });
     onDone();
+  };
+
+  const duplicate = () => {
+    if (!editing) return;
+    const copy: Partial<Tx> = {
+      kind: editing.kind,
+      amount: editing.amount,
+      date: today(),
+      accountId: editing.accountId,
+      toAccountId: editing.toAccountId,
+      points: editing.points,
+      categoryId: editing.categoryId,
+      tagId: editing.tagId,
+      incomeSourceId: editing.incomeSourceId,
+      gross: editing.gross,
+      withholding: editing.withholding,
+      reimbursable: editing.reimbursable,
+      memo: editing.memo,
+    };
+    navigate('/entry', { state: { initial: copy, title: '記録の複製' } });
   };
 
   const startRefund = () => {
@@ -266,11 +317,19 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     navigate('/entry', { state: { initial, title: '返金の記録' } });
   };
 
+  const todayStr = today();
+  const quickDates = [
+    { label: '今日', value: todayStr },
+    { label: '昨日', value: addDays(todayStr, -1) },
+    { label: '一昨日', value: addDays(todayStr, -2) },
+  ];
+  const hasDetailOption = separateUse || beforeStart || reimbursable;
+
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        void run(submit);
+        void run(() => submit(false));
       }}
     >
       {remoteDeleted && (
@@ -329,6 +388,7 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         }
       >
         <AmountInput
+          inputRef={amountInputRef}
           className="amount"
           value={amount}
           onChange={setAmount}
@@ -390,6 +450,19 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
 
       <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : schedule ? '日付(カード利用日)' : '日付'}>
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        <div className="chips" style={{ marginTop: 6 }}>
+          {quickDates.map((d) => (
+            <button
+              type="button"
+              key={d.label}
+              className="chip chip-compact"
+              aria-pressed={date === d.value}
+              onClick={() => setDate(d.value)}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
       </Field>
 
       {schedule && (
@@ -410,46 +483,68 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         </>
       )}
 
-      {showUseDate && (
+      <Field label="メモ(任意)">
+        <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder={isRefund ? 'キャンセル料を引いた額など' : kind === 'expense' ? 'お店の名前やメモなど' : ''} />
+      </Field>
+
+      {kind === 'expense' && !isRefund && (
+        <details className="card flush fold" open={hasDetailOption}>
+          <summary>詳細オプション（計上日・立替・開始前）{hasDetailOption && <span className="badge">設定あり</span>}</summary>
+          <div style={{ padding: '8px 14px 12px' }}>
+            {showUseDate && (
+              <>
+                <label className="check">
+                  <input type="checkbox" checked={separateUse} onChange={(e) => setSeparateUse(e.target.checked)} />
+                  <span>使う日が購入日と違う(ホテル・切符など)</span>
+                </label>
+                {separateUse && (
+                  <>
+                    <Field label="計上日(使用日)">
+                      <input type="date" value={useDate} onChange={(e) => setUseDate(e.target.value)} />
+                    </Field>
+                    <p className="sub">月の収支と内訳は計上日の月に数えます。口座残高とカードの締め・引落は購入日のままです。</p>
+                  </>
+                )}
+              </>
+            )}
+
+            {showExpenseBeforeStart && (
+              <>
+                <label className="check">
+                  <input type="checkbox" checked={beforeStart} onChange={(e) => setBeforeStart(e.target.checked)} />
+                  <span>記録開始前に支払った(残高には反映しない)</span>
+                </label>
+                {beforeStart && (
+                  <p className="sub">
+                    支払った分はもう開始時点の残高に入っているので、口座残高とカードの引落予定は動かしません。使う日を計上日にすると、その月の支出として数えます。キャンセルしたときは、この記録から「返金を記録」できます。
+                  </p>
+                )}
+              </>
+            )}
+
+            <label className="check">
+              <input type="checkbox" checked={reimbursable} onChange={(e) => setReimbursable(e.target.checked)} />
+              <span>立替(後日、精算される)</span>
+            </label>
+          </div>
+        </details>
+      )}
+
+      {isRefund && showUseDate && (
         <>
           <label className="check">
             <input type="checkbox" checked={separateUse} onChange={(e) => setSeparateUse(e.target.checked)} />
-            <span>{isRefund ? '返金日とは別の日に計上する' : '使う日が購入日と違う(ホテル・切符など)'}</span>
+            <span>返金日とは別の日に計上する</span>
           </label>
           {separateUse && (
             <>
-              <Field label={isRefund ? '計上日(この日の月の支出から差し引く)' : '計上日(使用日)'}>
+              <Field label="計上日(この日の月の支出から差し引く)">
                 <input type="date" value={useDate} onChange={(e) => setUseDate(e.target.value)} />
               </Field>
-              <p className="sub">
-                {isRefund
-                  ? '最初は元の支出の計上日が入っています。口座残高とカードの締め・引落は返金日で数えます。'
-                  : '月の収支と内訳は計上日の月に数えます。口座残高とカードの締め・引落は購入日のままです。'}
-              </p>
+              <p className="sub">最初は元の支出の計上日が入っています。口座残高とカードの締め・引落は返金日で数えます。</p>
             </>
           )}
         </>
-      )}
-
-      {showExpenseBeforeStart && (
-        <>
-          <label className="check">
-            <input type="checkbox" checked={beforeStart} onChange={(e) => setBeforeStart(e.target.checked)} />
-            <span>記録開始前に支払った(残高には反映しない)</span>
-          </label>
-          {beforeStart && (
-            <p className="sub">
-              支払った分はもう開始時点の残高に入っているので、口座残高とカードの引落予定は動かしません。使う日を計上日にすると、その月の支出として数えます。キャンセルしたときは、この記録から「返金を記録」できます。
-            </p>
-          )}
-        </>
-      )}
-
-      {kind === 'expense' && !isRefund && (
-        <label className="check">
-          <input type="checkbox" checked={reimbursable} onChange={(e) => setReimbursable(e.target.checked)} />
-          <span>立替(後日、精算される)</span>
-        </label>
       )}
 
       {isReimbursement && (
@@ -497,10 +592,6 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         </div>
       )}
 
-      <Field label="メモ(任意)">
-        <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder={isRefund ? 'キャンセル料を引いた額など' : kind === 'expense' ? 'ポイント利用分など' : ''} />
-      </Field>
-
       {error && (
         <p className="error" role="alert">
           {error}
@@ -510,6 +601,16 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         {editing && (
           <button type="button" className="btn danger" onClick={() => void run(remove)} disabled={busy}>
             削除
+          </button>
+        )}
+        {editing && editing.kind !== 'adjustment' && !isRefund && (
+          <button type="button" className="btn" onClick={duplicate} disabled={busy}>
+            複製
+          </button>
+        )}
+        {!editing && !isRefund && (
+          <button type="button" className="btn" onClick={() => void run(() => submit(true))} disabled={busy}>
+            続けて入力
           </button>
         )}
         <button type="submit" className="btn primary grow" disabled={busy}>

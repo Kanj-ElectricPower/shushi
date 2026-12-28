@@ -5,6 +5,8 @@ import type { Tx } from '../domain/types';
 
 export interface EntryState {
   initial?: Partial<Tx>;
+  /** 立替精算の新規入力時に、最初からチェックを入れておく立替支出の ID */
+  settledIds?: string[];
   title?: string;
   /** 入力欄の上に出す補足(前回の金額を入れてあることなど) */
   hint?: string;
@@ -28,7 +30,13 @@ export function Entry() {
       <h1>{editing ? '記録の編集' : (state.title ?? '記録の入力')}</h1>
       {!editing && state.hint && <div className="notice">{state.hint}</div>}
       {/* key を変えて、別の記録や初期値に切り替えたときに入力欄を作り直す */}
-      <EntryForm key={id ?? location.key} editing={editing} initial={state.initial} onDone={done} />
+      <EntryForm
+        key={id ?? location.key}
+        editing={editing}
+        initial={state.initial}
+        initialSettledIds={state.settledIds}
+        onDone={done}
+      />
     </>
   );
 }

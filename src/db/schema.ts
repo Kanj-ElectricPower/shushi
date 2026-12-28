@@ -494,12 +494,40 @@ export async function addAccountSkipped(accountId: string, recurringDate: string
   );
 }
 
+export async function removeAccountSkipped(accountId: string, recurringDate: string): Promise<void> {
+  const uid = requireUid();
+  const path = `users/${uid}/accounts/${accountId}`;
+  await commitWrite(
+    updateDoc(userDoc(uid, 'accounts', accountId), {
+      skipped: arrayRemove(recurringDate),
+      _updatedAt: Date.now(),
+      _updatedBy: DEVICE_ID,
+    }),
+    OperationType.UPDATE,
+    path,
+  );
+}
+
 export async function addRecurringSkipped(recurringId: string, recurringDate: string): Promise<void> {
   const uid = requireUid();
   const path = `users/${uid}/recurrings/${recurringId}`;
   await commitWrite(
     updateDoc(userDoc(uid, 'recurrings', recurringId), {
       skipped: arrayUnion(recurringDate),
+      _updatedAt: Date.now(),
+      _updatedBy: DEVICE_ID,
+    }),
+    OperationType.UPDATE,
+    path,
+  );
+}
+
+export async function removeRecurringSkipped(recurringId: string, recurringDate: string): Promise<void> {
+  const uid = requireUid();
+  const path = `users/${uid}/recurrings/${recurringId}`;
+  await commitWrite(
+    updateDoc(userDoc(uid, 'recurrings', recurringId), {
+      skipped: arrayRemove(recurringDate),
       _updatedAt: Date.now(),
       _updatedBy: DEVICE_ID,
     }),
@@ -606,6 +634,26 @@ export async function deleteTx(id: string): Promise<void> {
   }
   batch.delete(userDoc(uid, 'transactions', id));
   await commitWrite(batch.commit(), OperationType.DELETE, `users/${uid}/transactions/${id}`);
+}
+
+/** 削除直後の「元に戻す」用。元の記録・連鎖削除された返金・立替精算の紐付けを一括復元する。 */
+export async function restoreDeletedTx(tx: Tx, refunds: Tx[], settledIds: string[]): Promise<void> {
+  const uid = requireUid();
+  const { firestore } = getLoadedFirebaseClient();
+  const batch = writeBatch(firestore);
+  const now = Date.now();
+  batch.set(userDoc(uid, 'transactions', tx.id), serializeForSet(tx));
+  for (const r of refunds) {
+    batch.set(userDoc(uid, 'transactions', r.id), serializeForSet(r));
+  }
+  for (const id of settledIds) {
+    batch.update(userDoc(uid, 'transactions', id), {
+      settledByTxId: tx.id,
+      _updatedAt: now,
+      _updatedBy: DEVICE_ID,
+    });
+  }
+  await commitWrite(batch.commit(), OperationType.WRITE, `users/${uid}/transactions/${tx.id}`);
 }
 
 /** 全データを置き換える（バックアップ移行・復元用）。500件上限を超えないよう分割実行する。 */

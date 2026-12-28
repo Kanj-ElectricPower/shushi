@@ -3,33 +3,57 @@ import { useNavigate } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { MonthNav, nameOf, signedYen, useData, yen } from '../components/ui';
 import { addMonths, formatDate, monthOf, today } from '../domain/dates';
+import { historyLink } from '../domain/history';
 import { monthSummary, unsettledReimbursables } from '../domain/summary';
 import { AnnualIncome } from './AnnualIncome';
+import type { EntryState } from './Entry';
 
-function Breakdown({ title, totals, names }: { title: string; totals: Map<string, number>; names: { id: string; name: string }[] }) {
+function Breakdown({
+  title,
+  totals,
+  names,
+  onSelect,
+}: {
+  title: string;
+  totals: Map<string, number>;
+  names: { id: string; name: string }[];
+  onSelect?: (id: string) => void;
+}) {
   const rows = [...totals.entries()].sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...rows.map(([, v]) => v));
   const total = rows.reduce((sum, [, v]) => sum + v, 0);
   return (
-    <>
+    <div>
       <h2>{title}</h2>
       <div className="card">
         {rows.length === 0 && <span className="muted">記録がありません。</span>}
-        {rows.map(([id, value]) => (
-          <div key={id} style={{ marginBottom: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-              <span>{nameOf(names, id || undefined, '未設定')}</span>
-              <span className="num">
-                {yen(value)} <span className="sub">{Math.round((value / total) * 100)}%</span>
-              </span>
+        {rows.map(([id, value]) => {
+          const content = (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <span>{nameOf(names, id || undefined, '未設定')}</span>
+                <span className="num">
+                  {yen(value)} <span className="sub">{Math.round((value / total) * 100)}%</span>
+                  {onSelect && <span className="muted"> ›</span>}
+                </span>
+              </div>
+              <div className="bar">
+                <div style={{ width: `${(value / max) * 100}%` }} />
+              </div>
+            </>
+          );
+          return onSelect ? (
+            <button key={id} type="button" className="breakdown-btn" onClick={() => onSelect(id)}>
+              {content}
+            </button>
+          ) : (
+            <div key={id} style={{ marginBottom: 10 }}>
+              {content}
             </div>
-            <div className="bar">
-              <div style={{ width: `${(value / max) * 100}%` }} />
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -38,8 +62,18 @@ const SERIES_COLORS = 8;
 const MAX_SLICES = 6;
 const pct = (value: number, total: number) => `${(Math.round((value / total) * 1000) / 10).toFixed(1)}%`;
 
-/** 支出の内訳の円グラフ。割合と金額は下の一覧に書く(色だけに頼らない)。 */
-function PieBreakdown({ title, totals, names }: { title: string; totals: Map<string, number>; names: { id: string; name: string }[] }) {
+/** 支出の内訳の円グラフ。割合と金額は下の一覧に書く(色だけに頼らない)。項目をタップすると明細へ飛べる。 */
+function PieBreakdown({
+  title,
+  totals,
+  names,
+  onSelect,
+}: {
+  title: string;
+  totals: Map<string, number>;
+  names: { id: string; name: string }[];
+  onSelect?: (id: string) => void;
+}) {
   const ranked = [...totals.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   const total = ranked.reduce((sum, [, v]) => sum + v, 0);
   // 返金を元の支出と別の月に計上すると、その月だけマイナスになる項目がある(円グラフには描けない)
@@ -67,7 +101,7 @@ function PieBreakdown({ title, totals, names }: { title: string; totals: Map<str
   }
 
   return (
-    <>
+    <div>
       <h2>{title}</h2>
       <div className="card">
         {slices.length === 0 ? (
@@ -114,25 +148,43 @@ function PieBreakdown({ title, totals, names }: { title: string; totals: Map<str
                 </tr>
               </thead>
               <tbody>
-                {slices.map((s) => (
-                  <tr key={s.id}>
-                    <td>
-                      <span className="swatch" style={{ background: s.color }} />
-                      {s.name}
-                    </td>
-                    <td>{pct(s.value, total)}</td>
-                    <td>{yen(s.value)}</td>
-                  </tr>
-                ))}
+                {slices.map((s) => {
+                  const clickable = Boolean(onSelect && s.id !== '__other');
+                  return (
+                    <tr
+                      key={s.id}
+                      className={clickable ? 'clickable-row' : undefined}
+                      onClick={clickable ? () => onSelect!(s.id) : undefined}
+                    >
+                      <td>
+                        <span className="swatch" style={{ background: s.color }} />
+                        {s.name}
+                      </td>
+                      <td>{pct(s.value, total)}</td>
+                      <td>
+                        {yen(s.value)}
+                        {clickable && <span className="muted"> ›</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {tail.map(([id, value]) => (
-                  <tr key={id} className="sub">
+                  <tr
+                    key={id}
+                    className={onSelect ? 'sub clickable-row' : 'sub'}
+                    onClick={onSelect ? () => onSelect(id) : undefined}
+                  >
                     <td className="indent">{label(id)}</td>
                     <td>{pct(value, total)}</td>
-                    <td>{yen(value)}</td>
+                    <td>
+                      {yen(value)}
+                      {onSelect && <span className="muted"> ›</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            {onSelect && <p className="sub" style={{ margin: '8px 0 0' }}>項目をタップすると、この月の明細（計上日基準）を開きます。</p>}
           </>
         )}
         {negatives.length > 0 && (
@@ -141,7 +193,7 @@ function PieBreakdown({ title, totals, names }: { title: string; totals: Map<str
           </p>
         )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -156,6 +208,23 @@ export function Reports() {
     return { month: `${Number(m.slice(5))}月`, 収入: s.income, 支出: s.expense };
   });
   const unsettled = unsettledReimbursables(data.transactions).sort((a, b) => a.date.localeCompare(b.date));
+  const unsettledTotal = unsettled.reduce((sum, t) => sum + t.amount, 0);
+  const reimbursementSource = data.incomeSources.find((s) => s.incomeType === 'reimbursement');
+
+  const settleAll = () => {
+    const state: EntryState = {
+      title: '立替精算の記録',
+      initial: {
+        kind: 'income',
+        incomeSourceId: reimbursementSource?.id,
+        amount: unsettledTotal,
+        date: today(),
+      },
+      settledIds: unsettled.map((t) => t.id),
+      hint: `精算待ちの立替 ${unsettled.length}件（合計 ${yen(unsettledTotal)}）を選択済みです。実際の入金額に合わせて保存してください。`,
+    };
+    navigate('/entry', { state });
+  };
 
   return (
     <>
@@ -172,78 +241,106 @@ export function Reports() {
         <AnnualIncome />
       ) : (
         <>
-      <MonthNav month={month} onChange={setMonth} />
-      <div className="card">
-        <div className="summary">
-          <div>
-            <div className="label">収入</div>
-            <div className="value income">{yen(summary.income)}</div>
-          </div>
-          <div>
-            <div className="label">支出</div>
-            <div className="value expense">{yen(summary.expense)}</div>
-          </div>
-          <div>
-            <div className="label">収支</div>
-            <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
-          </div>
-        </div>
-        <p className="sub" style={{ margin: '8px 0 0' }}>
-          振替(カード引落・チャージ・NISA積立)と立替分は含みません。
-        </p>
-      </div>
-
-      <PieBreakdown title="カテゴリ別の支出" totals={summary.byCategory} names={data.categories} />
-      <PieBreakdown title="目的タグ別の支出" totals={summary.byTag} names={data.tags} />
-      <Breakdown title="収入源別の収入" totals={summary.bySource} names={data.incomeSources} />
-
-      <h2>月別の推移(直近12か月)</h2>
-      <div className="card" style={{ height: 260 }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={trend} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" vertical={false} />
-            <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'var(--muted)' }} interval={0} />
-            <YAxis
-              width={44}
-              tick={{ fontSize: 11, fill: 'var(--muted)' }}
-              tickFormatter={(v: number) => (v >= 10000 ? `${v / 10000}万` : String(v))}
-            />
-            <Tooltip
-              formatter={(v) => yen(Number(v))}
-              contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 8 }}
-              cursor={{ fill: 'var(--line)', opacity: 0.4 }}
-            />
-            <Legend wrapperStyle={{ fontSize: 12 }} />
-            <Bar dataKey="収入" fill="var(--income)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-            <Bar dataKey="支出" fill="var(--expense)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-
-      <h2>精算待ちの立替</h2>
-      <div className="card flush">
-        {unsettled.length === 0 && (
-          <div className="row">
-            <span className="muted">精算待ちの立替はありません。</span>
-          </div>
-        )}
-        {unsettled.map((tx) => (
-          <button className="row" key={tx.id} onClick={() => navigate(`/entry/${tx.id}`)}>
-            <div className="main">
-              <div className="title">{nameOf(data.categories, tx.categoryId)}</div>
-              <div className="sub title">{[formatDate(tx.date), tx.memo].filter(Boolean).join('・')}</div>
+          <MonthNav month={month} onChange={setMonth} />
+          <div className="card">
+            <div className="summary">
+              <div>
+                <div className="label">収入</div>
+                <div className="value income">{yen(summary.income)}</div>
+              </div>
+              <div>
+                <div className="label">支出</div>
+                <div className="value expense">{yen(summary.expense)}</div>
+              </div>
+              <div>
+                <div className="label">収支</div>
+                <div className={`value ${summary.net < 0 ? 'expense' : ''}`}>{signedYen(summary.net)}</div>
+              </div>
             </div>
-            <div className="num">{yen(tx.amount)}</div>
-          </button>
-        ))}
-        {unsettled.length > 0 && (
-          <div className="row">
-            <div className="main sub">合計</div>
-            <div className="num">{yen(unsettled.reduce((sum, t) => sum + t.amount, 0))}</div>
+            <p className="sub" style={{ margin: '8px 0 0' }}>
+              振替(カード引落・チャージ・NISA積立)と立替分は含みません。
+            </p>
           </div>
-        )}
-      </div>
-      <p className="sub">入金されたら、収入源「立替精算」で収入を記録し、精算された立替を選んでください。</p>
+
+          <div className="pc-grid">
+            <PieBreakdown
+              title="カテゴリ別の支出"
+              totals={summary.byCategory}
+              names={data.categories}
+              onSelect={(id) =>
+                navigate(historyLink({ month, dateBasis: 'booked', kind: 'expense', categoryId: id || '__none__' }))
+              }
+            />
+            <PieBreakdown
+              title="目的タグ別の支出"
+              totals={summary.byTag}
+              names={data.tags}
+              onSelect={(id) => navigate(historyLink({ month, dateBasis: 'booked', kind: 'expense', tagId: id || '__none__' }))}
+            />
+          </div>
+
+          <Breakdown
+            title="収入源別の収入"
+            totals={summary.bySource}
+            names={data.incomeSources}
+            onSelect={(id) => navigate(historyLink({ month, dateBasis: 'date', kind: 'income', incomeSourceId: id || '__none__' }))}
+          />
+
+          <h2>月別の推移(直近12か月)</h2>
+          <div className="card" style={{ height: 260 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={trend} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" vertical={false} />
+                <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'var(--muted)' }} interval={0} />
+                <YAxis
+                  width={44}
+                  tick={{ fontSize: 11, fill: 'var(--muted)' }}
+                  tickFormatter={(v: number) => (v >= 10000 ? `${v / 10000}万` : String(v))}
+                />
+                <Tooltip
+                  formatter={(v) => yen(Number(v))}
+                  contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 8 }}
+                  cursor={{ fill: 'var(--line)', opacity: 0.4 }}
+                />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Bar dataKey="収入" fill="var(--income)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="支出" fill="var(--expense)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <h2>精算待ちの立替</h2>
+          <div className="card flush">
+            {unsettled.length === 0 && (
+              <div className="row">
+                <span className="muted">精算待ちの立替はありません。</span>
+              </div>
+            )}
+            {unsettled.map((tx) => (
+              <button className="row" key={tx.id} onClick={() => navigate(`/entry/${tx.id}`)}>
+                <div className="main">
+                  <div className="title">{nameOf(data.categories, tx.categoryId)}</div>
+                  <div className="sub title">{[formatDate(tx.date), tx.memo].filter(Boolean).join('・')}</div>
+                </div>
+                <div className="num">{yen(tx.amount)}</div>
+              </button>
+            ))}
+            {unsettled.length > 0 && (
+              <div className="row">
+                <div className="main sub">合計</div>
+                <div className="num">{yen(unsettledTotal)}</div>
+              </div>
+            )}
+          </div>
+          {unsettled.length > 0 ? (
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button type="button" className="btn small primary" onClick={settleAll}>
+                まとめて立替精算を記録
+              </button>
+            </div>
+          ) : (
+            <p className="sub">入金されたら、収入源「立替精算」で収入を記録し、精算された立替を選んでください。</p>
+          )}
         </>
       )}
     </>

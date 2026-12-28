@@ -30,10 +30,16 @@ export function nameOf(list: { id: string; name: string }[], id: string | undefi
 
 export type ToastKind = 'ok' | 'warn' | 'error';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
 interface ToastState {
   id: number;
   message: string;
   kind: ToastKind;
+  action?: ToastAction;
 }
 
 let currentToast: ToastState | null = null;
@@ -46,12 +52,12 @@ function setToast(next: ToastState | null) {
   toastListeners.forEach((l) => l());
 }
 
-/** 通知を出す。成功は数秒で消え、警告とエラーは閉じるまで残る。 */
-export function toast(message: string, kind: ToastKind = 'ok'): number {
+/** 通知を出す。成功は数秒で消え、警告とエラーは閉じるまで残る。action 付きは少し長めに表示する。 */
+export function toast(message: string, kind: ToastKind = 'ok', action?: ToastAction): number {
   clearTimeout(toastTimer);
   const id = ++toastSeq;
-  setToast({ id, message, kind });
-  if (kind === 'ok') toastTimer = setTimeout(() => dismissToast(id), 2500);
+  setToast({ id, message, kind, action });
+  if (kind === 'ok') toastTimer = setTimeout(() => dismissToast(id), action ? 6000 : 2500);
   return id;
 }
 
@@ -70,14 +76,31 @@ export function Toaster() {
     () => currentToast,
   );
   if (!t) return null;
+  const runAction = async () => {
+    const action = t.action;
+    if (!action) return;
+    dismissToast(t.id);
+    try {
+      await action.onClick();
+    } catch (e) {
+      toast(`元に戻せませんでした(${e instanceof Error ? e.message : String(e)})`, 'error');
+    }
+  };
   return (
     <div className={`toast ${t.kind}`} role={t.kind === 'ok' ? 'status' : 'alert'}>
       <span>{t.message}</span>
-      {t.kind !== 'ok' && (
-        <button type="button" className="btn small" onClick={() => dismissToast(t.id)}>
-          閉じる
-        </button>
-      )}
+      <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+        {t.action && (
+          <button type="button" className="btn small" onClick={() => void runAction()}>
+            {t.action.label}
+          </button>
+        )}
+        {t.kind !== 'ok' && (
+          <button type="button" className="btn small" onClick={() => dismissToast(t.id)}>
+            閉じる
+          </button>
+        )}
+      </div>
     </div>
   );
 }

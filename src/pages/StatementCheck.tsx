@@ -125,6 +125,7 @@ export function StatementCheckSection() {
   const [files, setFiles] = useState(readFiles);
   const [pendingFile, setPendingFile] = useState<{ name: string; result: StatementFileResult }>();
   const [fileError, setFileError] = useState<{ name: string; error: StatementFileError }>();
+  const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const parsedText = useMemo(() => parseStatement(text), [text]);
   const parsed = useMemo(
@@ -200,14 +201,54 @@ export function StatementCheckSection() {
     );
   };
 
-  const readFile = async (file: File) => {
+  const readFileList = async (list: FileList | File[]) => {
+    const incoming = Array.from(list);
+    if (incoming.length === 0) return;
     setPendingFile(undefined);
     setFileError(undefined);
-    const result = readStatementCsv(decodeStatementFile(await file.arrayBuffer()), todayDate);
-    if ('error' in result) return setFileError({ name: file.name, error: result });
-    const remembered = readLayouts()[result.layout];
-    if (remembered && importable.some((a) => a.id === remembered)) addFile(file.name, result, remembered, true);
-    else setPendingFile({ name: file.name, result });
+    let current = files;
+    const layouts = readLayouts();
+    let addedCount = 0;
+    let lastAdded: { name: string; accountId: string; rows: number } | undefined;
+
+    for (const file of incoming) {
+      const result = readStatementCsv(decodeStatementFile(await file.arrayBuffer()), todayDate);
+      if ('error' in result) {
+        if (addedCount > 0) saveFiles(current);
+        setFileError({ name: file.name, error: result });
+        return;
+      }
+      const remembered = layouts[result.layout];
+      if (remembered && importable.some((a) => a.id === remembered)) {
+        const entry: ImportedStatementFile = {
+          id: newId(),
+          name: file.name,
+          accountId: remembered,
+          layout: result.layout,
+          importedAt: Date.now(),
+          rows: result.rows,
+        };
+        current = [...current.filter((f) => !sameFileRows(f.rows, result.rows)), entry].slice(-MAX_FILES);
+        addedCount += 1;
+        lastAdded = { name: file.name, accountId: remembered, rows: result.rows.length };
+      } else {
+        if (addedCount > 0) saveFiles(current);
+        setPendingFile({ name: file.name, result });
+        return;
+      }
+    }
+
+    if (addedCount > 0) {
+      saveFiles(current);
+      markStatementCheck();
+      if (addedCount === 1 && lastAdded) {
+        toast(
+          `「${lastAdded.name}」を${accountName(lastAdded.accountId)}の明細として読み込みました(${lastAdded.rows}件)。口座は「読み込んだ明細ファイル」で変えられます。`,
+        );
+      } else {
+        toast(`${addedCount}件の明細ファイルを読み込みました。`);
+      }
+    }
   };
 
   const changeFileAccount = (id: string, accountId: string) => {
@@ -355,13 +396,39 @@ export function StatementCheckSection() {
         ref={fileInput}
         type="file"
         accept=".csv,text/*,application/vnd.ms-excel"
+        multiple
         hidden
         onChange={(e) => {
-          const file = e.target.files?.[0];
+          const selected = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
-          if (file) void run(() => readFile(file));
+          if (selected.length > 0) void run(() => readFileList(selected));
         }}
       />
+      <div
+        role="button"
+        tabIndex={0}
+        className={`dropzone${dragging ? ' active' : ''}`}
+        onClick={() => !busy && fileInput.current?.click()}
+        onKeyDown={(e) => {
+          if ((e.key === 'Enter' || e.key === ' ') && !busy) {
+            e.preventDefault();
+            fileInput.current?.click();
+          }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+          if (dropped.length > 0) void run(() => readFileList(dropped));
+        }}
+      >
+        明細 CSV ファイルをここにドラッグ＆ドロップ（またはクリックして選択・端末内だけで読み込みます）
+      </div>
 
       {pendingFile && (
         <div className="card" style={{ marginTop: 12 }}>
