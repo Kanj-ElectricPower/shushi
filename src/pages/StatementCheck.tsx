@@ -28,7 +28,9 @@ import {
   checkStatement,
   counterpartAccount,
   defaultStartDate,
+  filterVisibleStatementRows,
   guessCategory,
+  ignoredAtKey,
   normalizeLabel,
   parseStatement,
   refundCandidates,
@@ -69,6 +71,7 @@ const START_KEY = 'statementCheckStart';
 const IGNORE_KEEP_DAYS = 400;
 const FILES_KEY = 'statementCheckFiles';
 const LAYOUTS_KEY = 'statementCheckFileLayouts';
+const IGNORED_AT_KEY = 'statementCheckIgnoredAt';
 /** 覚えておく明細ファイルの数(古いものから外す) */
 const MAX_FILES = 12;
 
@@ -120,6 +123,17 @@ function readFiles(): ImportedStatementFile[] {
 function readLayouts(): Record<string, string> {
   const value = readJson(LAYOUTS_KEY);
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, string>) : {};
+}
+
+/** 明細ファイル・テキスト由来の無視日時(ms)マップ */
+function readIgnoredAt(): Record<string, number> {
+  const value = readJson(IGNORED_AT_KEY);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+  }
+  return out;
 }
 
 function describeFile(rows: FileStatementRow[]): string {
@@ -177,6 +191,7 @@ export function StatementCheckSection() {
   const [keywordInput, setKeywordInput] = useState('');
   const [selectedLines, setSelectedLines] = useState<Set<number>>(() => new Set());
   const [confirmingBulk, setConfirmingBulk] = useState(false);
+  const [ignoredAtMap, setIgnoredAtMap] = useState<Record<string, number>>(readIgnoredAt);
   const fileInput = useRef<HTMLInputElement>(null);
   const parsedText = useMemo(() => parseStatement(text), [text]);
   const autoRows = useMemo(
@@ -201,7 +216,8 @@ export function StatementCheckSection() {
   );
   const txById = new Map(data.transactions.map((t) => [t.id, t]));
   const accountName = (id?: string) => nameOf(data.accounts, id);
-  const rowsWith = (status: RowResult['status']) => result.rows.filter((r) => r.status === status);
+  const visibleRows = filterVisibleStatementRows(result.rows, todayDate, ignoredAtMap);
+  const rowsWith = (status: RowResult['status']) => visibleRows.filter((r) => r.status === status);
   const missing = rowsWith('missing').sort((a, b) => a.row.date.localeCompare(b.row.date) || a.row.line - b.row.line);
   const matched = rowsWith('matched');
   const ignored = rowsWith('ignored');
@@ -398,6 +414,16 @@ export function StatementCheckSection() {
     toast(`「${label}」の明細を「${accountName(accountId)}」として扱います`);
   };
 
+  const saveIgnoredAt = (next: Record<string, number>) => {
+    const expireBefore = Date.now() - IGNORE_KEEP_DAYS * 86400000;
+    const pruned: Record<string, number> = {};
+    for (const [k, v] of Object.entries(next)) {
+      if (v >= expireBefore) pruned[k] = v;
+    }
+    setIgnoredAtMap(pruned);
+    store(IGNORED_AT_KEY, Object.keys(pruned).length > 0 ? JSON.stringify(pruned) : '');
+  };
+
   const ignore = async (r: RowResult) => {
     if (r.row.pendingStatementId) {
       await setPendingStatementStatus(r.row.pendingStatementId, 'ignored');
@@ -414,6 +440,7 @@ export function StatementCheckSection() {
     } else {
       await addStatementIgnored(account.id, r.key);
     }
+    saveIgnoredAt({ ...ignoredAtMap, [ignoredAtKey(account.id, r.key)]: Date.now() });
     toast('無視しました。下の「無視した明細」から戻せます。');
   };
 
@@ -425,6 +452,12 @@ export function StatementCheckSection() {
     const account = data.accounts.find((a) => a.id === r.accountId);
     if (!account) return;
     await removeStatementIgnored(account.id, r.key);
+    const key = ignoredAtKey(account.id, r.key);
+    if (key in ignoredAtMap) {
+      const next = { ...ignoredAtMap };
+      delete next[key];
+      saveIgnoredAt(next);
+    }
   };
 
   const addTransferKeyword = async () => {
@@ -529,7 +562,7 @@ export function StatementCheckSection() {
     return `記録: ${txs.map((t) => `${txTitle(t, data)}${t.memo ? `・${t.memo}` : ''}`).join('、')}${notes.length > 0 ? `(${notes.join('・')})` : ''}`;
   };
 
-  const hasResult = result.rows.length > 0 || result.ranges.length > 0 || result.balances.length > 0;
+  const hasResult = visibleRows.length > 0 || result.ranges.length > 0 || result.balances.length > 0;
 
   return (
     <>
@@ -794,7 +827,7 @@ export function StatementCheckSection() {
         <>
           <div className="card" style={{ marginTop: 12 }}>
             <div>
-              <strong>明細 {result.rows.length}件</strong>: 記録済み {matched.length}・記録漏れの候補 {missing.length}
+              <strong>明細 {visibleRows.length}件</strong>: 記録済み {matched.length}・記録漏れの候補 {missing.length}
               {ignored.length > 0 && `・無視 ${ignored.length}`}
               {beforeStart.length > 0 && `・対象外 ${beforeStart.length}`}
               {unmappedRows.length > 0 && `・口座未設定 ${unmappedRows.length}`}
@@ -867,7 +900,7 @@ export function StatementCheckSection() {
 
           <h2>記録漏れの候補({missing.length}件)</h2>
           {missing.length === 0 ? (
-            <p className="muted">{result.rows.length > 0 ? '記録漏れの候補はありません。' : '突き合わせる明細がありません。'}</p>
+            <p className="muted">{visibleRows.length > 0 ? '記録漏れの候補はありません。' : '突き合わせる明細がありません。'}</p>
           ) : (
             <>
               {bulkEligible.length > 0 && (

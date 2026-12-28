@@ -267,6 +267,7 @@ export function importedRows(files: ImportedStatementFile[], accounts: Account[]
       label,
       accountId: f.accountId,
       source: f.id,
+      ...(f.importedAt > 0 ? { importedAt: f.importedAt } : {}),
     }));
   });
 }

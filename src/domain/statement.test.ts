@@ -5,7 +5,9 @@ import {
   checkStatement,
   counterpartAccount,
   defaultStartDate,
+  filterVisibleStatementRows,
   guessCategory,
+  ignoredAtKey,
   parseStatement,
   refundCandidates,
   type CheckOptions,
@@ -270,5 +272,55 @@ describe('記録漏れチェック: 記録するときの初期値', () => {
       '2026-11-16',
     );
     expect(defaultStartDate([], '2026-12-10')).toBe('2026-12-10');
+  });
+
+  it('記録済み・対象外は受信/取り込み日から7日、無視は無視日から7日で表示・件数から外れる（未処理候補は残る）', () => {
+    const todayDate = '2026-12-28';
+    const msOf = (y: number, m: number, d: number) => new Date(y, m - 1, d, 12, 0).getTime();
+    const mk = (
+      line: number,
+      status: RowResult['status'],
+      extra: Partial<RowResult['row']>,
+      accountId = 'cardA',
+    ): RowResult => ({
+      row: { line, label: 'CardA', date: '2026-12-01', amount: 500, type: 'use', description: 'テスト', ...extra },
+      key: `2026-12-01|-500|${line}`,
+      accountId,
+      effect: -500,
+      status,
+      txIds: [],
+      groupLines: [],
+      dateGap: 0,
+      similar: [],
+    });
+
+    const rows: RowResult[] = [
+      // 自動取り込み: 受信日から6日 -> 残る / 7日 -> 消える
+      mk(1, 'matched', { receivedDate: '2026-12-22' }),
+      mk(2, 'matched', { receivedDate: '2026-12-21' }),
+      mk(3, 'beforeStart', { receivedDate: '2026-12-22' }),
+      mk(4, 'beforeStart', { receivedDate: '2026-12-21' }),
+      // 自動取り込みの無視: 受信日は古くても、無視日から6日 -> 残る / 7日 -> 消える
+      mk(5, 'ignored', { receivedDate: '2026-12-01', ignoredAt: msOf(2026, 12, 22) }),
+      mk(6, 'ignored', { receivedDate: '2026-12-25', ignoredAt: msOf(2026, 12, 21) }),
+      // 明細ファイル由来: 取り込み日から6日 -> 残る / 7日 -> 消える
+      mk(7, 'matched', { importedAt: msOf(2026, 12, 22) }, 'suica'),
+      mk(8, 'matched', { importedAt: msOf(2026, 12, 21) }, 'suica'),
+      mk(9, 'beforeStart', { importedAt: msOf(2026, 12, 21) }, 'suica'),
+      // 明細ファイル由来の無視: ローカル無視日時が6日前 -> 残る / 7日前 -> 消える
+      mk(10, 'ignored', { importedAt: msOf(2026, 12, 1) }, 'suica'),
+      mk(11, 'ignored', { importedAt: msOf(2026, 12, 27) }, 'suica'),
+      // 未処理候補・口座未設定は30日前でも必ず残る
+      mk(12, 'missing', { receivedDate: '2026-11-20', importedAt: msOf(2026, 11, 20) }),
+      mk(13, 'unmapped', { receivedDate: '2026-11-20', importedAt: msOf(2026, 11, 20) }),
+    ];
+
+    const ignoredAtMap: Record<string, number> = {
+      [ignoredAtKey('suica', rows[9].key)]: msOf(2026, 12, 22),
+      [ignoredAtKey('suica', rows[10].key)]: msOf(2026, 12, 21),
+    };
+
+    const visible = filterVisibleStatementRows(rows, todayDate, ignoredAtMap);
+    expect(visible.map((r) => r.row.line)).toEqual([1, 3, 5, 7, 10, 12, 13]);
   });
 });

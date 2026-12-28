@@ -156,6 +156,8 @@ export function pendingStatementsToRows(
       preliminaryDate: item.preliminaryDate,
       stalePreliminary: isStalePreliminary(item, todayDate),
       pendingStatus: item.status,
+      ...(item.createdAt > 0 ? { importedAt: item.createdAt } : {}),
+      ...(item.status === 'ignored' && item.updatedAt > 0 ? { ignoredAt: item.updatedAt } : {}),
     };
   });
 }

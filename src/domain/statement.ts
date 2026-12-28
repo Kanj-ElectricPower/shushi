@@ -71,6 +71,10 @@ export interface StatementRow {
   stalePreliminary?: boolean;
   /** 自動取り込み明細の現在状態 */
   pendingStatus?: 'pending' | 'confirmed' | 'ignored';
+  /** 明細を取り込んだ日時(ms)。ファイル由来は importedAt、自動取り込みは createdAt */
+  importedAt?: number;
+  /** 自動取り込み明細を無視した日時(ms) */
+  ignoredAt?: number;
 }
 
 export interface StatementRange {
@@ -646,4 +650,40 @@ export function counterpartAccount(r: RowResult, rows: RowResult[], accounts: Ac
     .flatMap((a) => [a.statementLabel, a.name].filter((n): n is string => !!n?.trim()).map((n) => ({ id: a.id, name: normalizeLabel(n) })))
     .sort((a, b) => b.name.length - a.name.length);
   return names.find((n) => text.includes(n.name))?.id;
+}
+
+/** 記録済み・無視・開始日より前の明細を画面表示と件数から外す経過日数 */
+export const RESOLVED_RETENTION_DAYS = 7;
+
+/** 端末のローカル無視日時マップ用キー（口座ID + 明細キー） */
+export const ignoredAtKey = (accountId: string | undefined, rowKey: string) => `${accountId ?? ''}|${rowKey}`;
+
+/**
+ * 突き合わせ結果から、表示・件数に残す行だけを返す。
+ * - 記録漏れの候補(missing)と口座未設定(unmapped)は常に残す。
+ * - 無視(ignored)は無視した日から7日、記録済み(matched)と開始日より前(beforeStart)は
+ *   取り込んだ日(受信日)から7日たったら画面表示と件数から外す（データ自体は重複防止のため削除しない）。
+ */
+export function filterVisibleStatementRows(
+  rows: RowResult[],
+  todayDate: string,
+  ignoredAtByKey?: Record<string, number>,
+): RowResult[] {
+  const ymdFromMs = (ms: number | undefined): string | undefined =>
+    typeof ms === 'number' && Number.isFinite(ms) ? toYmd(new Date(ms)) : undefined;
+
+  return rows.filter((r) => {
+    if (r.status === 'ignored') {
+      const localIgnoredMs = ignoredAtByKey?.[ignoredAtKey(r.accountId, r.key)];
+      const baseDate = ymdFromMs(r.row.ignoredAt) ?? ymdFromMs(localIgnoredMs) ?? ymdFromMs(r.row.importedAt) ?? r.row.receivedDate;
+      if (baseDate && daysBetween(baseDate, todayDate) >= RESOLVED_RETENTION_DAYS) return false;
+      return true;
+    }
+    if (r.status === 'matched' || r.status === 'beforeStart') {
+      const baseDate = r.row.receivedDate ?? ymdFromMs(r.row.importedAt);
+      if (baseDate && daysBetween(baseDate, todayDate) >= RESOLVED_RETENTION_DAYS) return false;
+      return true;
+    }
+    return true;
+  });
 }
