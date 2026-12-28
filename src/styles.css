@@ -446,7 +446,7 @@ table.plain th {
   font-weight: 600;
 }
 
-.tabbar a.add span {
+.tabbar a.add span:first-child {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -771,6 +771,9 @@ details.fold[open] > summary {
 
   .tabbar a.add .add-label {
     display: inline;
+    white-space: nowrap;
+    font-size: 0.95rem;
+    line-height: 1.2;
   }
 
   .sidebar-hint {
