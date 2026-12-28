@@ -203,4 +203,73 @@ describe('Suica PDF 座標パーサ', () => {
     expect(checked.rows[1].row.type).toBe('charge');
     expect(checked.rows[1].effect).toBe(5000);
   });
+
+  it('残高列を含む8列形式（残高履歴）で残高と入金・利用額を分離し、繰越行を含めた件数と照合できる', () => {
+    const header8: PdfTextItem[] = [
+      { page: 1, x: 158.4, y: 689, width: 9, text: '月' },
+      { page: 1, x: 185.4, y: 689, width: 9, text: '日' },
+      { page: 1, x: 219.7, y: 689, width: 18, text: '種別' },
+      { page: 1, x: 275.4, y: 689, width: 27, text: '利用駅' },
+      { page: 1, x: 342.4, y: 689, width: 18, text: '種別' },
+      { page: 1, x: 397.1, y: 689, width: 27, text: '利用駅' },
+      { page: 1, x: 448.0, y: 689, width: 18, text: '残高' },
+      { page: 1, x: 484.0, y: 689, width: 54, text: '入金・利用額' },
+    ];
+    const row8 = (
+      y: number,
+      cols: { month: string; day: string; type1: string; place1?: string; type2?: string; place2?: string; balance: string; amount?: string },
+    ): PdfTextItem[] => {
+      const out: PdfTextItem[] = [
+        { page: 1, x: 158.5, y, width: 9, text: cols.month },
+        { page: 1, x: 185.5, y, width: 9, text: cols.day },
+        { page: 1, x: 219.8, y, width: 18, text: cols.type1 },
+        { page: 1, x: 438.0, y, width: 28, text: cols.balance },
+      ];
+      if (cols.place1) out.push({ page: 1, x: 275.5, y, width: 36, text: cols.place1 });
+      if (cols.type2) out.push({ page: 1, x: 342.5, y, width: 18, text: cols.type2 });
+      if (cols.place2) out.push({ page: 1, x: 397.2, y, width: 36, text: cols.place2 });
+      if (cols.amount) out.push({ page: 1, x: 509.0, y, width: 27, text: cols.amount });
+      return out;
+    };
+
+    const items: PdfTextItem[] = [
+      { page: 1, x: 212.5, y: 711.3, width: 36, text: '残高履歴' },
+      { page: 1, x: 257.5, y: 711.3, width: 31.5, text: '（5件）' },
+      ...header8,
+      ...row8(677.9, { month: '12', day: '20', type1: '物販', balance: '2,460', amount: '-540' }),
+      ...row8(667.0, { month: '12', day: '21', type1: '入', place1: '東京', type2: '出', place2: '新宿', balance: '2,252', amount: '-208' }),
+      ...row8(656.1, { month: '12', day: '22', type1: 'バス等', place1: 'テストバス', balance: '2,032', amount: '-220' }),
+      ...row8(645.2, { month: '12', day: '23', type1: 'VIEW', place1: 'モバイル', balance: '5,032', amount: '+3,000' }),
+      ...row8(634.3, { month: '12', day: '19', type1: '繰', balance: '3,000' }),
+      { page: 1, x: 158.4, y: 88.6, width: 45, text: '2026/12/28' },
+    ];
+
+    const parsed = parseSuicaPdfItems(items, '2026-12-28');
+    expect('error' in parsed).toBe(false);
+    if ('error' in parsed) return;
+
+    expect(parsed.expectedCount).toBe(5);
+    expect(parsed.carryoverCount).toBe(1);
+    expect(parsed.unparsed).toHaveLength(0);
+    expect(parsed.warnings).toHaveLength(0);
+    expect(parsed.rows).toEqual([
+      { date: '2026-12-20', amount: 540, type: 'use', description: '物販' },
+      { date: '2026-12-21', amount: 208, type: 'use', description: '東京→新宿' },
+      { date: '2026-12-22', amount: 220, type: 'use', description: 'バス等 テストバス' },
+      { date: '2026-12-23', amount: 3000, type: 'charge', description: 'VIEW モバイル' },
+    ]);
+  });
+
+  it('すべて未読取で0件になったときはエラーに原因の例を含める', () => {
+    const items: PdfTextItem[] = [
+      ...buildChromeItems(1, { issueDate: '2026/12/28', count: 1 }),
+      ...buildHeaderItems(1, 689),
+      ...buildRowItems(1, 677.9, { month: '12', day: '20', type1: '未知種別', amount: '-100' }),
+    ];
+    const parsed = parseSuicaPdfItems(items, '2026-12-28');
+    expect('error' in parsed).toBe(true);
+    if (!('error' in parsed)) return;
+    expect(parsed.error).toContain('未知種別');
+    expect(parsed.error).toContain('未対応の種別');
+  });
 });

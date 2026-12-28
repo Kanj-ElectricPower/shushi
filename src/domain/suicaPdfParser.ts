@@ -63,8 +63,10 @@ interface VisualLine {
 }
 
 interface ColumnBounds {
-  /** 7列（月, 日, 種別1, 利用駅1, 種別2, 利用駅2, 入金・利用額）の区切りX座標（6個） */
-  splits: [number, number, number, number, number, number];
+  /** 残高列を含む8列形式か（falseなら7列形式） */
+  hasBalance: boolean;
+  /** 列の区切りX座標（7列なら6個、8列なら7個） */
+  splits: number[];
 }
 
 function groupLinesByPage(items: PdfTextItem[]): Map<number, VisualLine[]> {
@@ -109,7 +111,7 @@ function parseIssueDateFromText(text: string): string | undefined {
 }
 
 function detectHeaderBounds(line: VisualLine): ColumnBounds | undefined {
-  // 1行のアイテムから見出し7列を左から順に探す
+  // 1行のアイテムから見出し（7列または残高あり8列）を左から順に探す
   const tokens = line.items.map((it) => ({ item: it, text: cleanToken(it.text) })).filter((t) => t.text.length > 0);
   if (tokens.length < 7) return undefined;
 
@@ -132,18 +134,46 @@ function detectHeaderBounds(line: VisualLine): ColumnBounds | undefined {
   if (iType2 < 0) return undefined;
   const iPlace2 = findNext(iType2 + 1, (s) => s === '利用駅' || s === '利用場所');
   if (iPlace2 < 0) return undefined;
-  const iAmount = findNext(iPlace2 + 1, (s) => s.includes('利用額') || s.includes('入金'));
+  const iBalance = findNext(iPlace2 + 1, (s) => s === '残高' || s === '残額');
+  const iAmount = findNext(iBalance >= 0 ? iBalance + 1 : iPlace2 + 1, (s) => s.includes('利用額') || s.includes('入金'));
   if (iAmount < 0) return undefined;
 
-  const xs = [iMonth, iDay, iType1, iPlace1, iType2, iPlace2, iAmount].map((idx) => tokens[idx].item.x);
+  const xMonth = tokens[iMonth].item.x;
+  const xDay = tokens[iDay].item.x;
+  const xType1 = tokens[iType1].item.x;
+  const xPlace1 = tokens[iPlace1].item.x;
+  const xType2 = tokens[iType2].item.x;
+  const xPlace2 = tokens[iPlace2].item.x;
+  const amtItem = tokens[iAmount].item;
+
+  if (iBalance >= 0) {
+    const balItem = tokens[iBalance].item;
+    const balRight = balItem.x + Math.max(balItem.width, 0);
+    // 残高列・入金利用額列はどちらも右揃えのため、残高見出し右端と入金・利用額見出し左端の中間で区切る
+    const splitBalAmt = balRight < amtItem.x ? (balRight + amtItem.x) / 2 : (balItem.x + amtItem.x) / 2;
+    return {
+      hasBalance: true,
+      splits: [
+        (xMonth + xDay) / 2,
+        (xDay + xType1) / 2,
+        (xType1 + xPlace1) / 2,
+        (xPlace1 + xType2) / 2,
+        (xType2 + xPlace2) / 2,
+        (xPlace2 + balItem.x) / 2,
+        splitBalAmt,
+      ],
+    };
+  }
+
   return {
+    hasBalance: false,
     splits: [
-      (xs[0] + xs[1]) / 2,
-      (xs[1] + xs[2]) / 2,
-      (xs[2] + xs[3]) / 2,
-      (xs[3] + xs[4]) / 2,
-      (xs[4] + xs[5]) / 2,
-      (xs[5] + xs[6]) / 2,
+      (xMonth + xDay) / 2,
+      (xDay + xType1) / 2,
+      (xType1 + xPlace1) / 2,
+      (xPlace1 + xType2) / 2,
+      (xType2 + xPlace2) / 2,
+      (xPlace2 + amtItem.x) / 2,
     ],
   };
 }
@@ -152,7 +182,7 @@ function assignColumn(x: number, bounds: ColumnBounds): number {
   for (let i = 0; i < bounds.splits.length; i++) {
     if (x < bounds.splits[i]) return i;
   }
-  return 6;
+  return bounds.splits.length;
 }
 
 function joinCellItems(items: PdfTextItem[]): string {
@@ -173,7 +203,7 @@ function isNonDataLine(lineText: string): boolean {
   if (/^\*+$/.test(c)) return true;
   if (/^\(\d+\/\d+\)$/.test(c)) return true;
   if (parseIssueDateFromText(c)) return true;
-  if (/残高ご利用明細|利用履歴|ご利用ありがとう|システムの都合上|東日本旅客鉄道/.test(c)) return true;
+  if (/残高ご利用明細|利用履歴|残高履歴|ご利用ありがとう|システムの都合上|東日本旅客鉄道/.test(c)) return true;
   if (/^[A-Z]{2}\*+[0-9*]*$/i.test(c)) return true;
   return false;
 }
@@ -235,7 +265,7 @@ export function parseSuicaPdfItems(items: PdfTextItem[], todayDate: string): Sui
           }
         }
       }
-      if (expectedCount === undefined && cleaned.includes('利用履歴')) {
+      if (expectedCount === undefined && (cleaned.includes('利用履歴') || cleaned.includes('残高履歴'))) {
         const m = /[（(](\d+)件[）)]/.exec(cleaned);
         if (m) expectedCount = Number(m[1]);
       }
@@ -268,11 +298,14 @@ export function parseSuicaPdfItems(items: PdfTextItem[], todayDate: string): Sui
       const lineText = line.items.map((it) => it.text).join(' ');
       if (isNonDataLine(lineText)) continue;
 
-      const cols: PdfTextItem[][] = [[], [], [], [], [], [], []];
+      const colCount = activeBounds.hasBalance ? 8 : 7;
+      const cols: PdfTextItem[][] = Array.from({ length: colCount }, () => []);
       for (const it of line.items) {
         cols[assignColumn(it.x, activeBounds)].push(it);
       }
-      const [monthRaw, dayRaw, type1Raw, place1Raw, type2Raw, place2Raw, amountRaw] = cols.map(joinCellItems);
+      const joinedCols = cols.map(joinCellItems);
+      const [monthRaw, dayRaw, type1Raw, place1Raw, type2Raw, place2Raw] = joinedCols;
+      const amountRaw = activeBounds.hasBalance ? joinedCols[7] : joinedCols[6];
       const monthClean = cleanToken(monthRaw);
       const dayClean = cleanToken(dayRaw);
       const type1Norm = cleanToken(type1Raw);
@@ -381,10 +414,14 @@ export function parseSuicaPdfItems(items: PdfTextItem[], todayDate: string): Sui
   }
 
   if (rows.length === 0) {
+    const reasonSample = unparsed
+      .slice(0, 3)
+      .map((u) => `${u.kind}(${u.reason})`)
+      .join('、');
     return {
       error:
         unparsed.length > 0
-          ? `読み取れる明細がありませんでした（未対応・形式外の行が ${unparsed.length}件あります）`
+          ? `読み取れる明細がありませんでした（未対応・形式外の行が ${unparsed.length}件あります。例: ${reasonSample}）`
           : '明細の行が見つかりませんでした',
     };
   }
