@@ -1,6 +1,7 @@
+import { tracksBalance, txEffect } from './balance';
 import { monthOf } from './dates';
 import { bookedDate } from './summary';
-import type { AppData, Tx } from './types';
+import type { Account, AppData, Tx } from './types';
 
 export type HistoryScope = 'month' | 'all';
 export type HistoryDateBasis = 'date' | 'booked';
@@ -93,7 +94,59 @@ export function filterHistory(data: AppData, filter: HistoryFilter): Tx[] {
       }
       return true;
     })
-    .sort((a, b) => txEffectiveDate(b, filter.dateBasis).localeCompare(txEffectiveDate(a, filter.dateBasis)) || b.createdAt - a.createdAt);
+    .sort(
+      (a, b) =>
+        txEffectiveDate(b, filter.dateBasis).localeCompare(txEffectiveDate(a, filter.dateBasis)) ||
+        b.createdAt - a.createdAt ||
+        b.id.localeCompare(a.id),
+    );
+}
+
+export interface AccountPeriodSummary {
+  /** 口座残高を増やす方向の合計（銀行なら入金・振替受取・返金、カードなら引落・返金、NISAなら積立額） */
+  inflow: number;
+  /** 口座残高を減らす方向の合計（銀行なら支出・出金振替、カードなら利用額・チャージ等） */
+  outflow: number;
+  /** 表示期間の純増減 (inflow - outflow) */
+  net: number;
+  /** 対象口座への積立・振替のうちポイント利用分の合計 */
+  points: number;
+}
+
+/** 選択中の口座・カードに対する、表示対象取引の増減サマリーを計算する。 */
+export function accountPeriodSummary(account: Account, txs: Tx[]): AccountPeriodSummary {
+  let inflow = 0;
+  let outflow = 0;
+  let points = 0;
+  for (const tx of txs) {
+    const eff = txEffect(tx, account.id);
+    if (eff > 0) inflow += eff;
+    else if (eff < 0) outflow += -eff;
+    if (tx.kind === 'transfer' && tx.toAccountId === account.id && tx.points) {
+      points += tx.points;
+    }
+  }
+  return { inflow, outflow, net: inflow - outflow, points };
+}
+
+/**
+ * 口座・カードごとの取引後残高マップ（tx.id -> 取引後残高）。
+ * 全取引を日付昇順・作成日時昇順・ID昇順（画面表示順の厳密な逆順）で累積するため、
+ * 同日の複数取引も含めて表示順どおりの時点残高を返す。
+ * カードは accountBalance と同様にマイナスが未払い額を表す。現金は残高を追わないため空マップを返す。
+ */
+export function accountRunningBalances(account: Account, allTxs: Tx[]): Map<string, number> {
+  const balances = new Map<string, number>();
+  if (!tracksBalance(account)) return balances;
+  const relevant = allTxs
+    .filter((tx) => tx.accountId === account.id || tx.toAccountId === account.id)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  let running = account.openingBalance;
+  for (const tx of relevant) {
+    running += txEffect(tx, account.id);
+    balances.set(tx.id, running);
+  }
+  return balances;
 }
 
 export function parseHistorySearchParams(params: URLSearchParams, defaultMonth: string): HistoryFilter {

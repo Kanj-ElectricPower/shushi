@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { buildHistorySearchParams, filterHistory, parseHistorySearchParams, type HistoryFilter } from './history';
-import type { AppData } from './types';
+import { accountBalance } from './balance';
+import {
+  accountPeriodSummary,
+  accountRunningBalances,
+  buildHistorySearchParams,
+  filterHistory,
+  parseHistorySearchParams,
+  type HistoryFilter,
+} from './history';
+import type { Account, AppData, Tx } from './types';
 
 function fixture(): AppData {
   return {
@@ -79,5 +87,49 @@ describe('history filtering & search params', () => {
     const qs = buildHistorySearchParams(original, '2026-04');
     const restored = parseHistorySearchParams(qs, '2026-04');
     expect(restored).toEqual(original);
+  });
+
+  it('口座・カード別の期間集計で振替・返金・ポイント積立・開始前記録を正しく扱う', () => {
+    const bank: Account = { id: 'bank-1', name: '銀行', type: 'bank', openingBalance: 100000, order: 0 };
+    const card: Account = { id: 'card-1', name: 'カード', type: 'card', openingBalance: -10000, order: 1 };
+    const nisa: Account = { id: 'nisa-1', name: 'NISA', type: 'nisa', openingBalance: 50000, order: 2 };
+    const txs: Tx[] = [
+      { id: 'x1', date: '2026-04-01', kind: 'income', amount: 150000, accountId: 'bank-1', createdAt: 1 },
+      { id: 'x2', date: '2026-04-05', kind: 'transfer', amount: 10000, accountId: 'bank-1', toAccountId: 'card-1', createdAt: 2 },
+      { id: 'x3', date: '2026-04-10', kind: 'transfer', amount: 30000, points: 500, accountId: 'card-1', toAccountId: 'nisa-1', createdAt: 3 },
+      { id: 'x4', date: '2026-04-12', kind: 'expense', amount: 4000, accountId: 'card-1', createdAt: 4 },
+      { id: 'x5', date: '2026-04-15', kind: 'expense', refundOf: 'x4', amount: 1000, accountId: 'card-1', createdAt: 5 },
+      { id: 'x6', date: '2026-04-16', kind: 'expense', amount: 9999, accountId: 'card-1', beforeStart: true, createdAt: 6 },
+    ];
+
+    expect(accountPeriodSummary(bank, txs)).toEqual({ inflow: 150000, outflow: 10000, net: 140000, points: 0 });
+    // カード: 引落10000 + 返金1000 = 11000、利用はNISAの現金負担分29500 + 支出4000 = 33500（beforeStartは除外）
+    expect(accountPeriodSummary(card, txs)).toEqual({ inflow: 11000, outflow: 33500, net: -22500, points: 0 });
+    // NISA: 積立元本はポイント込み30000、うちポイント500
+    expect(accountPeriodSummary(nisa, txs)).toEqual({ inflow: 30000, outflow: 0, net: 30000, points: 500 });
+  });
+
+  it('取引後残高の推移が前月累積・同日複数取引・開始前除外を含めて最終残高と一致する', () => {
+    const bank: Account = { id: 'bank-1', name: '銀行', type: 'bank', openingBalance: 100000, order: 0 };
+    const cash: Account = { id: 'cash-1', name: '現金', type: 'cash', openingBalance: 0, order: 1 };
+    const txs: Tx[] = [
+      { id: 'b1', date: '2026-03-28', kind: 'expense', amount: 2000, accountId: 'bank-1', createdAt: 1 },
+      { id: 'b2', date: '2026-04-01', kind: 'income', amount: 50000, accountId: 'bank-1', createdAt: 2 },
+      { id: 'b3', date: '2026-04-01', kind: 'expense', amount: 3000, accountId: 'bank-1', createdAt: 2 },
+      { id: 'b4', date: '2026-04-05', kind: 'expense', amount: 5000, accountId: 'bank-1', beforeStart: true, createdAt: 4 },
+      { id: 'c1', date: '2026-04-02', kind: 'expense', amount: 500, accountId: 'cash-1', createdAt: 5 },
+    ];
+
+    const map = accountRunningBalances(bank, txs);
+    const data: AppData = { ...fixture(), accounts: [bank, cash], transactions: txs };
+    const displayed = filterHistory(data, { ...baseFilter, scope: 'all', accountId: 'bank-1' });
+    // 表示順（新しいものが上）では b4 -> b3 -> b2 -> b1 の順になり、下から上へ残高が連続する
+    expect(displayed.map((t) => t.id)).toEqual(['b4', 'b3', 'b2', 'b1']);
+    expect(map.get('b1')).toBe(98000);
+    expect(map.get('b2')).toBe(148000);
+    expect(map.get('b3')).toBe(145000);
+    expect(map.get('b4')).toBe(145000);
+    expect(map.get('b4')).toBe(accountBalance(bank, txs));
+    expect(accountRunningBalances(cash, txs).size).toBe(0);
   });
 });

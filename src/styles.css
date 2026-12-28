@@ -1064,6 +1064,75 @@ table.plain th {
   font-variant-numeric: tabular-nums;
 }
 
+/* 口座・カード切り替えチップストリップ＆サマリー */
+.account-strip {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  padding: 2px 0 6px;
+  margin-bottom: 10px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.account-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.account-strip .chip {
+  flex: none;
+  white-space: nowrap;
+}
+
+.account-summary-card {
+  padding: 14px 16px;
+}
+
+.account-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.account-summary-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.account-summary-current {
+  text-align: right;
+  flex: none;
+}
+
+.account-summary-balance {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.account-summary-metrics > div {
+  padding: 2px 4px;
+}
+
+.tx-amount-col {
+  text-align: right;
+}
+
+.tx-balance {
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
 /* ---------- 記録漏れチェックのサマリータイル ---------- */
 
 .stat-grid {
@@ -1623,6 +1692,11 @@ details.fold[open] > summary {
   h1 {
     font-size: 1.55rem;
     margin-bottom: 18px;
+  }
+
+  .account-strip {
+    flex-wrap: wrap;
+    overflow-x: visible;
   }
 
   .pc-grid {
