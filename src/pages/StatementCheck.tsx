@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Field, Select, markStatementCheck, nameOf, signedYen, toast, useBusy, useData, yen } from '../components/ui';
-import { db, newId } from '../db/schema';
+import { addStatementIgnored, db, newId, removeStatementIgnored } from '../db/schema';
 import { txEffect } from '../domain/balance';
 import { addDays, formatDate, today } from '../domain/dates';
 import { pendingItems } from '../domain/recurring';
@@ -232,16 +232,20 @@ export function StatementCheckSection() {
     const account = data.accounts.find((a) => a.id === r.accountId);
     if (!account) return;
     const cutoff = addDays(todayDate, -IGNORE_KEEP_DAYS);
-    const kept = (account.statementIgnored ?? []).filter((k) => k >= cutoff && k !== r.key);
-    await db.accounts.update(account.id, { statementIgnored: [...kept, r.key] });
+    const hasExpired = (account.statementIgnored ?? []).some((k) => k < cutoff);
+    if (hasExpired) {
+      const kept = (account.statementIgnored ?? []).filter((k) => k >= cutoff && k !== r.key);
+      await db.accounts.update(account.id, { statementIgnored: [...kept, r.key] });
+    } else {
+      await addStatementIgnored(account.id, r.key);
+    }
     toast('無視しました。下の「無視した明細」から戻せます。');
   };
 
   const unignore = async (r: RowResult) => {
     const account = data.accounts.find((a) => a.id === r.accountId);
     if (!account) return;
-    const kept = (account.statementIgnored ?? []).filter((k) => k !== r.key);
-    await db.accounts.update(account.id, { statementIgnored: kept.length > 0 ? kept : undefined });
+    await removeStatementIgnored(account.id, r.key);
   };
 
   const hintOf = (r: RowResult) =>

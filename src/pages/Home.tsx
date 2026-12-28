@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AmountInput } from '../components/AmountInput';
 import { Field, lastBackupAt, lastStatementCheckAt, parseAmount, signedYen, toast, useBusy, useData, yen } from '../components/ui';
-import { db, newId, saveTx } from '../db/schema';
+import { addAccountSkipped, addRecurringSkipped, newId, saveTx } from '../db/schema';
 import { accountBalance, cardUnpaid, effectiveBalance, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
 import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
@@ -89,11 +89,9 @@ export function Home() {
   const skip = async (item: PendingItem) => {
     if (!window.confirm(`${formatDate(item.date)}の「${item.name}」をスキップしますか？`)) return;
     if (item.cardId) {
-      const card = data.accounts.find((a) => a.id === item.cardId);
-      if (card) await db.accounts.update(card.id, { skipped: [...(card.skipped ?? []), item.recurringDate] });
+      await addAccountSkipped(item.cardId, item.recurringDate);
     } else {
-      const rec = data.recurrings.find((r) => r.id === item.recurringId);
-      if (rec) await db.recurrings.update(rec.id, { skipped: [...rec.skipped, item.recurringDate] });
+      await addRecurringSkipped(item.recurringId, item.recurringDate);
     }
     toast('スキップしました');
   };
@@ -141,7 +139,7 @@ export function Home() {
       {backupDue && (
         <div className="notice">
           {lastBackup ? `バックアップを${BACKUP_REMIND_DAYS}日以上書き出していません。` : 'まだバックアップを書き出していません。'}
-          データはこの端末の中にしかありません。<Link to="/settings/backup">設定 → バックアップ</Link>から書き出してください。
+          念のため<Link to="/settings/backup">設定 → バックアップ</Link>から手元にも保管してください。
         </div>
       )}
 

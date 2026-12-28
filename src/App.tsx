@@ -1,5 +1,7 @@
 import { Suspense, lazy } from 'react';
 import { NavLink, Route, Routes } from 'react-router-dom';
+import { AuthGate } from './auth/AuthGate';
+import { SyncBanner } from './components/SyncBanner';
 import { DataContext, Toaster } from './components/ui';
 import { useAppData } from './db/schema';
 import { Entry } from './pages/Entry';
@@ -10,12 +12,20 @@ import { Settings } from './pages/Settings';
 // グラフのライブラリが大きいので、集計画面は開いたときに読み込む
 const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })));
 
-export function App() {
+function AppShell() {
   const data = useAppData();
-  if (!data) return <div className="app muted">読み込み中…</div>;
+  if (!data) {
+    return (
+      <main className="app">
+        <SyncBanner />
+        <p className="muted">データを読み込み中…</p>
+      </main>
+    );
+  }
   return (
     <DataContext.Provider value={data}>
       <main className="app">
+        <SyncBanner />
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/history" element={<History />} />
@@ -48,5 +58,13 @@ export function App() {
         </nav>
       </div>
     </DataContext.Provider>
+  );
+}
+
+export function App() {
+  return (
+    <AuthGate>
+      <AppShell />
+    </AuthGate>
   );
 }

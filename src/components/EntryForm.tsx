@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { deleteTx, newId, saveTx } from '../db/schema';
+import { DEVICE_ID, deleteTx, getDocMeta, newId, saveTx } from '../db/schema';
 import { formatDate, today } from '../domain/dates';
 import { formatInvestMonth, investMonthOf, investSchedule, sourceCard } from '../domain/invest';
 import { bookedDate, refundableAmount, refundsOf, unsettledReimbursables } from '../domain/summary';
@@ -79,7 +79,45 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
     editing ? data.transactions.filter((t) => t.settledByTxId === editing.id).map((t) => t.id) : [],
   );
   const [error, setError] = useState('');
+  const [openedUpdatedAt, setOpenedUpdatedAt] = useState<number | undefined>(() =>
+    editing ? getDocMeta('transactions', editing.id)?.updatedAt : undefined,
+  );
   const { busy, run } = useBusy();
+  const latestEditing = editing ? data.transactions.find((t) => t.id === editing.id) : undefined;
+  const latestMeta = editing ? getDocMeta('transactions', editing.id) : undefined;
+  const remoteDeleted = Boolean(editing && !latestEditing);
+  const remoteUpdated = Boolean(
+    editing &&
+      latestEditing &&
+      latestMeta?.updatedAt !== undefined &&
+      latestMeta.updatedAt !== openedUpdatedAt &&
+      latestMeta.updatedBy !== DEVICE_ID,
+  );
+
+  const reloadLatest = () => {
+    if (!latestEditing) return;
+    setKind(latestEditing.kind);
+    setAmount(String(latestEditing.amount));
+    setDate(latestEditing.date);
+    setAccountByKind((prev) => ({ ...prev, [latestEditing.kind]: latestEditing.accountId || undefined }));
+    setToAccountId(latestEditing.toAccountId);
+    setPoints(latestEditing.points !== undefined ? String(latestEditing.points) : '');
+    setCategoryId(latestEditing.categoryId);
+    setTagId(latestEditing.tagId);
+    setIncomeSourceId(latestEditing.incomeSourceId);
+    setGross(latestEditing.gross !== undefined ? String(latestEditing.gross) : '');
+    setWithholding(latestEditing.withholding !== undefined ? String(latestEditing.withholding) : '');
+    setReimbursable(latestEditing.reimbursable ?? false);
+    setSeparateUse(Boolean(latestEditing.useDate));
+    setUseDate(latestEditing.useDate ?? '');
+    setMemo(latestEditing.memo ?? '');
+    setBeforeStart(latestEditing.beforeStart ?? false);
+    setTradeDate(latestEditing.tradeDate ?? '');
+    setSettleDate(latestEditing.settleDate ?? '');
+    setSettledIds(data.transactions.filter((t) => t.settledByTxId === latestEditing.id).map((t) => t.id));
+    setOpenedUpdatedAt(latestMeta?.updatedAt);
+    toast('最新の内容を読み込みました');
+  };
 
   const active = (a: Account) => !a.archived || a.id === editing?.accountId || a.id === editing?.toAccountId;
   const accounts = data.accounts.filter(active);
@@ -235,6 +273,21 @@ export function EntryForm({ initial, editing, onDone }: EntryFormProps) {
         void run(submit);
       }}
     >
+      {remoteDeleted && (
+        <div className="notice" role="alert">
+          別の端末でこの記録が削除されました。このまま保存すると新しい記録として作り直されます。
+        </div>
+      )}
+      {remoteUpdated && (
+        <div className="notice" role="alert">
+          <div>別の端末でこの記録が更新されました。このまま保存すると新しい内容が上書きされます。</div>
+          <div className="actions" style={{ marginTop: 8 }}>
+            <button type="button" className="btn small" onClick={reloadLatest}>
+              最新の内容を読み直す
+            </button>
+          </div>
+        </div>
+      )}
       {isRefund ? (
         <div className="notice">
           {origin

@@ -16,10 +16,29 @@ import {
   useScrollTop,
   yen,
 } from '../components/ui';
-import { db, loadAll, newId, replaceAll, resetAll, saveTx } from '../db/schema';
+import { useAuth } from '../auth/AuthGate';
+import {
+  db,
+  loadAll,
+  loadAllFromServer,
+  newId,
+  reorderTable,
+  replaceAll,
+  resetAll,
+  saveTx,
+  useSyncStatus,
+  type OrderedTable,
+} from '../db/schema';
 import { DiagnosticsSection } from './Diagnostics';
 import { StatementCheckSection } from './StatementCheck';
 import { parseBackupJson, toBackupJson, toCsv } from '../domain/backup';
+import {
+  cleanAppDataForBackup,
+  compareVerificationSummaries,
+  summarizeAppData,
+  type DataVerificationSummary,
+  type VerificationResult,
+} from '../domain/migration';
 import { accountBalance, upcomingDues } from '../domain/balance';
 import { addDays, formatDate, parseYmd, today } from '../domain/dates';
 import type { BusinessDayShift } from '../domain/holidays';
@@ -87,17 +106,13 @@ async function stripFromTemplates(data: AppData, keys: TemplateKey[], id: string
   }
 }
 
-type OrderedTable = 'accounts' | 'categories' | 'tags' | 'incomeSources' | 'recurrings' | 'quickButtons' | 'incomeWalls';
-
 /** index の項目を delta(-1=上, +1=下)だけ動かし、並び順を 0 からの連番で保存し直す。 */
 async function moveItem(table: OrderedTable, items: { id: string }[], index: number, delta: number) {
   const target = index + delta;
   if (target < 0 || target >= items.length) return;
   const ids = items.map((x) => x.id);
   [ids[index], ids[target]] = [ids[target], ids[index]];
-  await db.transaction('rw', db.table(table), async () => {
-    for (const [order, id] of ids.entries()) await db.table(table).update(id, { order });
-  });
+  await reorderTable(table, ids);
 }
 
 function ListCard<T extends { id: string }>({
@@ -1164,38 +1179,90 @@ function ReconcileSection() {
 
 // ---------- バックアップ ----------
 
+function SummaryLines({ summary }: { summary: DataVerificationSummary }) {
+  return (
+    <div className="sub" style={{ marginTop: 6 }}>
+      <div>
+        口座 {summary.counts.accounts}・記録 {summary.counts.transactions}・カテゴリ {summary.counts.categories}・タグ {summary.counts.tags}・収入源{' '}
+        {summary.counts.incomeSources}・定期予定 {summary.counts.recurrings}・クイック {summary.counts.quickButtons}・年収の壁{' '}
+        {summary.counts.incomeWalls}
+      </div>
+      <div className="num">
+        支出 {summary.totals.expenseCount}件({yen(summary.totals.expenseAmount)}) / 返金 {summary.totals.refundCount}件(
+        {yen(summary.totals.refundAmount)}) / 収入 {summary.totals.incomeCount}件({yen(summary.totals.incomeAmount)}) / 振替{' '}
+        {summary.totals.transferCount}件({yen(summary.totals.transferAmount)})
+        {summary.totals.adjustmentCount > 0 && ` / 調整 ${summary.totals.adjustmentCount}件(${signedYen(summary.totals.adjustmentAmount)})`}
+      </div>
+      <div className="num">
+        残高の合計 {yen(summary.effective.money)} − カード未払い {yen(summary.effective.unpaid)} ＝ 実質残高 {yen(summary.effective.net)}
+      </div>
+    </div>
+  );
+}
+
 function BackupSection() {
   const data = useData();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [lastBackup, setLastBackup] = useState(lastBackupAt);
   const [persisted, setPersisted] = useState<boolean | undefined>();
+  const [pendingImport, setPendingImport] = useState<{ fileName: string; data: AppData; summary: DataVerificationSummary }>();
+  const [progress, setProgress] = useState<{ done: number; total: number }>();
+  const [verification, setVerification] = useState<VerificationResult>();
+  const { busy, run } = useBusy();
   const stamp = today().replace(/-/g, '');
   useEffect(() => {
     void navigator.storage?.persisted?.().then(setPersisted);
   }, []);
 
   const exportJson = async () => {
-    download(`shushi-backup-${stamp}.json`, toBackupJson(await loadAll(), new Date().toISOString()), 'application/json');
+    const clean = cleanAppDataForBackup(await loadAll());
+    download(`shushi-backup-${stamp}.json`, toBackupJson(clean, new Date().toISOString()), 'application/json');
     markBackup();
     setLastBackup(lastBackupAt());
-    setMessage('バックアップを書き出しました。ダウンロードしたファイルを、Googleドライブなど端末の外にも保管してください。');
+    setMessage('バックアップを書き出しました。元の公開版にそのまま読み込める形式です。端末の外にも保管してください。');
   };
-  const importJson = async (file: File | undefined) => {
+
+  const selectImportFile = async (file: File | undefined) => {
     setError('');
     setMessage('');
+    setVerification(undefined);
     if (!file) return;
     try {
       const next = parseBackupJson(await file.text());
-      if (!window.confirm(`現在のデータをすべて消して、バックアップ(記録 ${next.transactions.length} 件)に置き換えますか？`)) return;
-      await replaceAll(next);
-      setMessage('バックアップを読み込みました。');
+      setPendingImport({ fileName: file.name, data: next, summary: summarizeAppData(next) });
     } catch (e) {
+      setPendingImport(undefined);
       setError(e instanceof Error ? e.message : '読み込みに失敗しました');
     }
   };
+
+  const executeImport = async () => {
+    if (!pendingImport) return;
+    if (!window.confirm(`現在のデータをすべて消して、「${pendingImport.fileName}」(記録 ${pendingImport.data.transactions.length} 件)に置き換えますか？`)) {
+      return;
+    }
+    setError('');
+    setMessage('');
+    setVerification(undefined);
+    try {
+      await replaceAll(pendingImport.data, (done, total) => setProgress({ done, total }));
+      const serverData = await loadAllFromServer();
+      const result = compareVerificationSummaries(pendingImport.summary, summarizeAppData(serverData));
+      setVerification(result);
+      setPendingImport(undefined);
+      setMessage(result.matched ? 'バックアップを読み込み、件数と合計金額・残高の一致を確認しました。' : '読み込みは完了しましたが、照合で差分が見つかりました。');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '読み込みに失敗しました');
+    } finally {
+      setProgress(undefined);
+    }
+  };
+
   const reset = async () => {
     if (!window.confirm(`記録 ${data.transactions.length} 件と設定をすべて消して初期状態に戻しますか？ 元に戻せません。`)) return;
+    setVerification(undefined);
+    setPendingImport(undefined);
     await resetAll();
     setMessage('初期状態に戻しました。');
   };
@@ -1203,16 +1270,16 @@ function BackupSection() {
   return (
     <>
       <p className="sub">
-        データはこの端末のブラウザ内にだけ保存されています。機種変更やブラウザのデータ削除で失われるため、定期的にバックアップを書き出して保管してください。
+        データはアカウントに紐づけて同期されますが、万が一に備えて定期的にバックアップ(JSON)を手元へ保管することをおすすめします。書き出したJSONは元の版にもそのまま読み込めます。
       </p>
       <div className="card">
         <p>記録 {data.transactions.length} 件</p>
         <p className="sub">
           前回の書き出し: {lastBackup ? new Date(lastBackup).toLocaleDateString('ja-JP') : 'まだありません'}
-          {persisted !== undefined && (persisted ? '・自動削除からの保護: 有効' : '・自動削除からの保護: 無効(ホーム画面に追加すると有効になりやすくなります)')}
+          {persisted !== undefined && (persisted ? '・端末キャッシュの保護: 有効' : '・端末キャッシュの保護: 無効(ホーム画面に追加すると有効になりやすくなります)')}
         </p>
         <div className="actions">
-          <button className="btn" onClick={() => void exportJson()}>
+          <button className="btn" disabled={busy} onClick={() => void run(exportJson)}>
             バックアップを書き出す(JSON)
           </button>
           <button className="btn" onClick={() => download(`shushi-${stamp}.csv`, toCsv(data), 'text/csv')}>
@@ -1225,15 +1292,64 @@ function BackupSection() {
           <input
             type="file"
             accept="application/json,.json"
+            disabled={busy}
             onChange={(e) => {
-              void importJson(e.target.files?.[0]);
+              void selectImportFile(e.target.files?.[0]);
               e.target.value = '';
             }}
           />
         </Field>
+        {pendingImport && (
+          <div style={{ marginTop: 10 }}>
+            <strong>読み込み前の確認: {pendingImport.fileName}</strong>
+            <SummaryLines summary={pendingImport.summary} />
+            {(pendingImport.summary.brokenRefundRefs > 0 || pendingImport.summary.brokenSettledRefs > 0) && (
+              <p className="notice" style={{ marginTop: 8 }}>
+                参照先が見つからない紐付けがあります（返金 {pendingImport.summary.brokenRefundRefs}件・立替精算{' '}
+                {pendingImport.summary.brokenSettledRefs}件）。
+              </p>
+            )}
+            <div className="actions">
+              <button type="button" className="btn" disabled={busy} onClick={() => setPendingImport(undefined)}>
+                やめる
+              </button>
+              <button type="button" className="btn primary grow" disabled={busy} onClick={() => void run(executeImport)}>
+                {progress ? `読み込み中… (${progress.done}/${progress.total})` : 'この内容で置き換えて照合する'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {verification && (
+        <div className="card">
+          <strong>{verification.matched ? '移行後の照合結果: すべて一致しました' : '移行後の照合結果: 差分があります'}</strong>
+          <SummaryLines summary={verification.actual} />
+          {verification.matched ? (
+            <p className="sub" style={{ marginTop: 8 }}>
+              8テーブルの件数・取引種別ごとの合計金額・全口座の残高・実質残高がバックアップと完全に一致しています。
+            </p>
+          ) : (
+            <ul className="plainlist error">
+              {verification.diffs.map((d) => (
+                <li key={d.label}>
+                  {d.label}: バックアップ {d.expected.toLocaleString('ja-JP')} / 取り込み後 {d.actual.toLocaleString('ja-JP')}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       <div className="card">
-        <button className="btn danger" onClick={() => void reset()}>
+        <strong>元の版に戻したいとき</strong>
+        <p className="sub">
+          上の「バックアップを書き出す(JSON)」で保存したファイルを、元の公開版の「設定 → バックアップ → バックアップ(JSON)を読み込む」から読み込むとそのまま戻せます。
+        </p>
+      </div>
+
+      <div className="card">
+        <button className="btn danger" disabled={busy} onClick={() => void run(reset)}>
           すべてのデータを消して初期状態に戻す
         </button>
       </div>
@@ -1251,11 +1367,38 @@ function BackupSection() {
 
 export function Settings() {
   const { section } = useParams();
+  const { user, logout } = useAuth();
+  const syncStatus = useSyncStatus();
   const current = SECTIONS.find((s) => s.id === section);
   if (!current) {
     return (
       <>
         <h1>設定</h1>
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div className="main">
+              <div className="title">{user.email ?? 'ログイン中'}</div>
+              <div className="sub">
+                {syncStatus.online
+                  ? syncStatus.pendingWrites > 0
+                    ? `同期中（残り ${syncStatus.pendingWrites}件）`
+                    : syncStatus.lastSyncedAt
+                      ? `同期済み（${new Date(syncStatus.lastSyncedAt).toLocaleTimeString('ja-JP')}）`
+                      : 'オンライン'
+                  : `オフライン中${syncStatus.pendingWrites > 0 ? `（未送信 ${syncStatus.pendingWrites}件）` : ''}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => {
+                if (window.confirm('ログアウトしますか？')) void logout();
+              }}
+            >
+              ログアウト
+            </button>
+          </div>
+        </div>
         <div className="card flush">
           {SECTIONS.map((s) => (
             <Link className="row" key={s.id} to={`/settings/${s.id}`} style={{ color: 'inherit', textDecoration: 'none' }}>

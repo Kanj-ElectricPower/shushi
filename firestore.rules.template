@@ -1,0 +1,346 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - /users/{userId}/meta/{docId} (docId == 'state'): schemaVersion (number, required), initialized (bool, required), updatedAt (number, required), lastImportAt (number, optional)
+// - /users/{userId}/accounts/{accountId}: id (string <= 128, immutable), name (string 1..100), type (enum), openingBalance (number), order (number), optional card/statement fields with strict nested map/type/size bounds, optional _updatedAt/_updatedBy
+// - /users/{userId}/transactions/{txId}: id (string <= 128, immutable), date (YYYY-MM-DD), kind (enum), amount (number), accountId (string <= 128), createdAt (number, immutable), optional detail fields with strict type/size bounds, optional _updatedAt/_updatedBy
+// - /users/{userId}/categories/{categoryId}: id (string <= 128, immutable), name (string 1..100), order (number), optional _updatedAt/_updatedBy
+// - /users/{userId}/tags/{tagId}: id (string <= 128, immutable), name (string 1..100), order (number), optional _updatedAt/_updatedBy
+// - /users/{userId}/incomeSources/{sourceId}: id (string <= 128, immutable), name (string 1..100), incomeType (enum), hasWithholding (bool), order (number), optional _updatedAt/_updatedBy
+// - /users/{userId}/recurrings/{recurringId}: id (string <= 128, immutable), name (string 1..100), freq (enum), day (number), startDate (YYYY-MM-DD), active (bool), template (TxTemplate map), skipped (list <= 500), order (number), optional month/invest (InvestRule map)/_updatedAt/_updatedBy
+// - /users/{userId}/quickButtons/{buttonId}: id (string <= 128, immutable), label (string 1..100), template (TxTemplate map), order (number), optional _updatedAt/_updatedBy
+// - /users/{userId}/incomeWalls/{wallId}: id (string <= 128, immutable), name (string 1..100), amount (number > 0), basis (enum), order (number), optional _updatedAt/_updatedBy
+//
+// Access Matrix:
+// - Single-owner personal finance app: ONLY the single verified Google account matching '__ALLOWED_EMAIL__' AND request.auth.uid == userId may get, list, create, update, or delete under /users/{userId}/* subcollections.
+// - All other signed-in accounts and unauthenticated callers are denied everywhere.
+// - /users/{userId} root doc and all other paths are denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAllowedOwner(userId) {
+      return isAuthenticated()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == '__ALLOWED_EMAIL__';
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data) || (data[field] is number);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function isYmd(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptionalYmd(data, field) {
+      return !(field in data) || isYmd(data[field]);
+    }
+
+    function isOptionalList(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function hasValidSyncMeta(data) {
+      return isOptionalNumber(data, '_updatedAt') && isOptionalString(data, '_updatedBy', 128);
+    }
+
+    function isValidStatementSmallUse(m) {
+      return m is map
+        && hasRequiredFields(m, ['maxAmount', 'categoryId'])
+        && hasOnlyAllowedFields(m, ['maxAmount', 'categoryId'])
+        && m.maxAmount is number
+        && m.maxAmount > 0
+        && isNonEmptyString(m.categoryId, 128);
+    }
+
+    function isValidInvestRule(m) {
+      return m is map
+        && hasRequiredFields(m, ['baseDay', 'deadlineBefore', 'pointsBefore', 'chargeBefore', 'orderDay', 'tradeAfter', 'settleAfter'])
+        && hasOnlyAllowedFields(m, ['baseDay', 'deadlineBefore', 'pointsBefore', 'chargeBefore', 'orderDay', 'tradeAfter', 'settleAfter'])
+        && m.baseDay is number
+        && m.deadlineBefore is number
+        && m.pointsBefore is number
+        && m.chargeBefore is number
+        && m.orderDay is number
+        && m.tradeAfter is number
+        && m.settleAfter is number;
+    }
+
+    function isValidTxTemplate(m) {
+      return m is map
+        && hasRequiredFields(m, ['kind'])
+        && hasOnlyAllowedFields(m, ['kind', 'amount', 'accountId', 'toAccountId', 'points', 'categoryId', 'tagId', 'incomeSourceId', 'memo'])
+        && m.kind in ['expense', 'income', 'transfer']
+        && isOptionalNumber(m, 'amount')
+        && isOptionalString(m, 'accountId', 128)
+        && isOptionalString(m, 'toAccountId', 128)
+        && isOptionalNumber(m, 'points')
+        && isOptionalString(m, 'categoryId', 128)
+        && isOptionalString(m, 'tagId', 128)
+        && isOptionalString(m, 'incomeSourceId', 128)
+        && isOptionalString(m, 'memo', 500);
+    }
+
+    function isValidMetaState(data) {
+      return hasRequiredFields(data, ['schemaVersion', 'initialized', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['schemaVersion', 'initialized', 'updatedAt', 'lastImportAt'])
+        && data.schemaVersion is number
+        && data.schemaVersion >= 1
+        && data.schemaVersion <= 10
+        && data.initialized is bool
+        && data.updatedAt is number
+        && isOptionalNumber(data, 'lastImportAt');
+    }
+
+    function isValidAccount(data, accountId) {
+      return hasRequiredFields(data, ['id', 'name', 'type', 'openingBalance', 'order'])
+        && hasOnlyAllowedFields(data, [
+          'id', 'name', 'type', 'openingBalance', 'order', 'archived',
+          'closingDay', 'paymentDay', 'paymentMonthOffset', 'paymentShift',
+          'openingDue', 'paymentAccountId', 'skipped',
+          'statementLabel', 'statementIgnored', 'statementSmallUse',
+          '_updatedAt', '_updatedBy'
+        ])
+        && data.id == accountId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.name, 100)
+        && data.type in ['bank', 'ic', 'qr', 'card', 'nisa', 'cash']
+        && data.openingBalance is number
+        && data.order is number
+        && isOptionalBool(data, 'archived')
+        && isOptionalNumber(data, 'closingDay')
+        && isOptionalNumber(data, 'paymentDay')
+        && isOptionalNumber(data, 'paymentMonthOffset')
+        && (!('paymentShift' in data) || data.paymentShift in ['next', 'prev', 'none'])
+        && isOptionalList(data, 'openingDue', 100)
+        && isOptionalString(data, 'paymentAccountId', 128)
+        && isOptionalList(data, 'skipped', 500)
+        && isOptionalString(data, 'statementLabel', 100)
+        && isOptionalList(data, 'statementIgnored', 2000)
+        && (!('statementSmallUse' in data) || isValidStatementSmallUse(data.statementSmallUse))
+        && hasValidSyncMeta(data);
+    }
+
+    function isValidTx(data, txId) {
+      return hasRequiredFields(data, ['id', 'date', 'kind', 'amount', 'accountId', 'createdAt'])
+        && hasOnlyAllowedFields(data, [
+          'id', 'date', 'kind', 'amount', 'accountId', 'toAccountId', 'points',
+          'categoryId', 'tagId', 'incomeSourceId', 'gross', 'withholding',
+          'beforeStart', 'useDate', 'refundOf', 'reimbursable', 'settledByTxId',
+          'recurringId', 'recurringDate', 'tradeDate', 'settleDate', 'memo',
+          'createdAt', '_updatedAt', '_updatedBy'
+        ])
+        && data.id == txId
+        && isNonEmptyString(data.id, 128)
+        && isYmd(data.date)
+        && data.kind in ['expense', 'income', 'transfer', 'adjustment']
+        && data.amount is number
+        && data.accountId is string
+        && data.accountId.size() <= 128
+        && data.createdAt is number
+        && isOptionalString(data, 'toAccountId', 128)
+        && isOptionalNumber(data, 'points')
+        && isOptionalString(data, 'categoryId', 128)
+        && isOptionalString(data, 'tagId', 128)
+        && isOptionalString(data, 'incomeSourceId', 128)
+        && isOptionalNumber(data, 'gross')
+        && isOptionalNumber(data, 'withholding')
+        && isOptionalBool(data, 'beforeStart')
+        && isOptionalYmd(data, 'useDate')
+        && isOptionalString(data, 'refundOf', 128)
+        && isOptionalBool(data, 'reimbursable')
+        && isOptionalString(data, 'settledByTxId', 128)
+        && isOptionalString(data, 'recurringId', 128)
+        && isOptionalYmd(data, 'recurringDate')
+        && isOptionalYmd(data, 'tradeDate')
+        && isOptionalYmd(data, 'settleDate')
+        && isOptionalString(data, 'memo', 500)
+        && hasValidSyncMeta(data);
+    }
+
+    function isValidCategoryOrTag(data, docId) {
+      return hasRequiredFields(data, ['id', 'name', 'order'])
+        && hasOnlyAllowedFields(data, ['id', 'name', 'order', '_updatedAt', '_updatedBy'])
+        && data.id == docId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.name, 100)
+        && data.order is number
+        && hasValidSyncMeta(data);
+    }
+
+    function isValidIncomeSource(data, sourceId) {
+      return hasRequiredFields(data, ['id', 'name', 'incomeType', 'hasWithholding', 'order'])
+        && hasOnlyAllowedFields(data, ['id', 'name', 'incomeType', 'hasWithholding', 'order', '_updatedAt', '_updatedBy'])
+        && data.id == sourceId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.name, 100)
+        && data.incomeType in ['salary', 'misc', 'family', 'reimbursement', 'other']
+        && data.hasWithholding is bool
+        && data.order is number
+        && hasValidSyncMeta(data);
+    }
+
+    function isValidRecurring(data, recurringId) {
+      return hasRequiredFields(data, ['id', 'name', 'freq', 'day', 'startDate', 'active', 'template', 'skipped', 'order'])
+        && hasOnlyAllowedFields(data, [
+          'id', 'name', 'freq', 'day', 'month', 'invest',
+          'startDate', 'active', 'template', 'skipped', 'order',
+          '_updatedAt', '_updatedBy'
+        ])
+        && data.id == recurringId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.name, 100)
+        && data.freq in ['monthly', 'weekly', 'yearly', 'invest']
+        && data.day is number
+        && isOptionalNumber(data, 'month')
+        && (!('invest' in data) || isValidInvestRule(data.invest))
+        && isYmd(data.startDate)
+        && data.active is bool
+        && isValidTxTemplate(data.template)
+        && data.skipped is list
+        && data.skipped.size() <= 500
+        && data.order is number
+        && hasValidSyncMeta(data);
+    }
+
+    function isValidQuickButton(data, buttonId) {
+      return hasRequiredFields(data, ['id', 'label', 'template', 'order'])
+        && hasOnlyAllowedFields(data, ['id', 'label', 'template', 'order', '_updatedAt', '_updatedBy'])
+        && data.id == buttonId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.label, 100)
+        && isValidTxTemplate(data.template)
+        && data.order is number
+        && hasValidSyncMeta(data);
+    }
+
+    function isValidIncomeWall(data, wallId) {
+      return hasRequiredFields(data, ['id', 'name', 'amount', 'basis', 'order'])
+        && hasOnlyAllowedFields(data, ['id', 'name', 'amount', 'basis', 'order', '_updatedAt', '_updatedBy'])
+        && data.id == wallId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.name, 100)
+        && data.amount is number
+        && data.amount > 0
+        && data.basis in ['salary', 'taxable']
+        && data.order is number
+        && hasValidSyncMeta(data);
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /meta/{docId} {
+        allow get, list: if isAllowedOwner(userId) && docId == 'state';
+        allow create, update: if isAllowedOwner(userId) && docId == 'state' && isValidMetaState(request.resource.data);
+        allow delete: if isAllowedOwner(userId) && docId == 'state';
+      }
+
+      match /accounts/{accountId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidAccount(request.resource.data, accountId);
+        allow update: if isAllowedOwner(userId)
+          && isValidAccount(request.resource.data, accountId)
+          && areImmutableFieldsUnchanged(['id']);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /transactions/{txId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidTx(request.resource.data, txId);
+        allow update: if isAllowedOwner(userId)
+          && isValidTx(request.resource.data, txId)
+          && areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /categories/{categoryId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidCategoryOrTag(request.resource.data, categoryId);
+        allow update: if isAllowedOwner(userId)
+          && isValidCategoryOrTag(request.resource.data, categoryId)
+          && areImmutableFieldsUnchanged(['id']);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /tags/{tagId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidCategoryOrTag(request.resource.data, tagId);
+        allow update: if isAllowedOwner(userId)
+          && isValidCategoryOrTag(request.resource.data, tagId)
+          && areImmutableFieldsUnchanged(['id']);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /incomeSources/{sourceId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidIncomeSource(request.resource.data, sourceId);
+        allow update: if isAllowedOwner(userId)
+          && isValidIncomeSource(request.resource.data, sourceId)
+          && areImmutableFieldsUnchanged(['id']);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /recurrings/{recurringId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidRecurring(request.resource.data, recurringId);
+        allow update: if isAllowedOwner(userId)
+          && isValidRecurring(request.resource.data, recurringId)
+          && areImmutableFieldsUnchanged(['id']);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /quickButtons/{buttonId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidQuickButton(request.resource.data, buttonId);
+        allow update: if isAllowedOwner(userId)
+          && isValidQuickButton(request.resource.data, buttonId)
+          && areImmutableFieldsUnchanged(['id']);
+        allow delete: if isAllowedOwner(userId);
+      }
+
+      match /incomeWalls/{wallId} {
+        allow get, list: if isAllowedOwner(userId);
+        allow create: if isAllowedOwner(userId) && isValidIncomeWall(request.resource.data, wallId);
+        allow update: if isAllowedOwner(userId)
+          && isValidIncomeWall(request.resource.data, wallId)
+          && areImmutableFieldsUnchanged(['id']);
+        allow delete: if isAllowedOwner(userId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -5,3 +5,9 @@ dev-dist
 ~$*
 仕様書.docx
 *.docx
+.env
+.env.*
+!.env.example
+.firebaserc
+firebase-applet-config.json
+firestore.rules
