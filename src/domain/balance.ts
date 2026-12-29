@@ -27,7 +27,7 @@ export function accountBalance(account: Account, txs: Tx[]): number {
   return txs.reduce((sum, tx) => sum + txEffect(tx, account.id), account.openingBalance);
 }
 
-export const cardUnpaid = (card: Account, txs: Tx[]) => -accountBalance(card, txs);
+export const cardUnpaid = (card: Account, txs: Tx[]) => -accountBalance(card, txs) || 0;
 
 /** 現金は残高を追わない。 */
 export const tracksBalance = (account: Account) => account.type !== 'cash';
@@ -57,6 +57,60 @@ export function effectiveBalance(accounts: Account[], txs: Tx[]): EffectiveBalan
     else if (account.type === 'card') unpaid += cardUnpaid(account, txs);
   }
   return { money, unpaid, net: money - unpaid };
+}
+
+export interface BankProjectedCard {
+  card: Account;
+  /** このカードの未払い額 */
+  unpaid: number;
+}
+
+export interface BankProjectedBalance {
+  bank: Account;
+  /** 現在の銀行口座残高 */
+  balance: number;
+  /** この銀行口座が引落口座になっているカードと未払い額 */
+  cards: BankProjectedCard[];
+  /** 紐づくカードの未払い額の合計 */
+  unpaid: number;
+  /** カード未払い額を差し引いた後の見込み残高(balance − unpaid) */
+  projected: number;
+}
+
+export interface BankProjectedBalances {
+  /** 各銀行口座の見込み残高 */
+  banks: BankProjectedBalance[];
+  /** 引落口座が未設定、または有効な銀行口座に紐づいていないカード */
+  unassignedCards: BankProjectedCard[];
+}
+
+/**
+ * 各銀行口座について、引落口座として紐づくクレジットカードの全未払い額を差し引いた見込み残高を計算する。
+ * 使わなくなった口座・カードはホームの表示と同じく除く。
+ */
+export function bankProjectedBalances(accounts: Account[], txs: Tx[]): BankProjectedBalances {
+  const active = accounts.filter((a) => !a.archived);
+  const banks = active.filter((a) => a.type === 'bank');
+  const cardsByBank = new Map<string, BankProjectedCard[]>(banks.map((b) => [b.id, []]));
+  const unassignedCards: BankProjectedCard[] = [];
+
+  for (const account of active) {
+    if (account.type !== 'card') continue;
+    const entry: BankProjectedCard = { card: account, unpaid: cardUnpaid(account, txs) };
+    const list = account.paymentAccountId ? cardsByBank.get(account.paymentAccountId) : undefined;
+    if (list) list.push(entry);
+    else unassignedCards.push(entry);
+  }
+
+  return {
+    banks: banks.map((bank) => {
+      const balance = accountBalance(bank, txs);
+      const cards = cardsByBank.get(bank.id) ?? [];
+      const unpaid = cards.reduce((sum, c) => sum + c.unpaid, 0);
+      return { bank, balance, cards, unpaid, projected: balance - unpaid };
+    }),
+    unassignedCards,
+  };
 }
 
 export interface CardStatement {

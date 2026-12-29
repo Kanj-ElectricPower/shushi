@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseBackupJson, toBackupJson, toCsv } from './backup';
-import { accountBalance, cardRecurringId, cardStatements, cardUnpaid, effectiveBalance, nextCardPayment, pointsInvested } from './balance';
+import { accountBalance, bankProjectedBalances, cardRecurringId, cardStatements, cardUnpaid, effectiveBalance, nextCardPayment, pointsInvested } from './balance';
 import { isComplete, lastRecurringAmount, occurrences, pendingItems } from './recurring';
 import { annualIncome, monthSummary, refundableAmount, refundsOf, taxableYear, unsettledReimbursables } from './summary';
 import type { Account, AppData, IncomeSource, Recurring, Tx } from './types';
@@ -178,6 +178,57 @@ describe('実質残高', () => {
   it('未払いが残高を上回ればマイナスになり、使わなくなった口座・カードは含めない', () => {
     expect(effectiveBalance([{ ...bank, openingBalance: 15000 }, card2], []).net).toBe(-5000);
     expect(effectiveBalance([bank, { ...qr, archived: true }, { ...card2, archived: true }], [])).toEqual({ money: 100000, unpaid: 0, net: 100000 });
+  });
+});
+
+describe('銀行口座ごとの見込み残高', () => {
+  const bank2: Account = { id: 'bank2', name: '銀行2', type: 'bank', openingBalance: 30000, order: 4 };
+  const bank3: Account = { id: 'bank3', name: '銀行3', type: 'bank', openingBalance: 50000, order: 5 };
+  const qr: Account = { id: 'qr', name: 'QR決済', type: 'qr', openingBalance: 5000, order: 6 };
+  const cash: Account = { id: 'cash', name: '現金', type: 'cash', openingBalance: 0, order: 7 };
+  const card2: Account = { ...card, id: 'card2', name: 'カード2', openingBalance: -20000, paymentAccountId: 'bank', order: 8 };
+  const card3: Account = { ...card, id: 'card3', name: 'カード3', openingBalance: -5000, paymentAccountId: 'bank2', order: 9 };
+  const unassignedCard: Account = { ...card, id: 'card4', name: '未設定カード', openingBalance: -3000, paymentAccountId: undefined, order: 10 };
+
+  it('引落口座ごとに紐づく全カードの未払い額を差し引き、銀行以外は含めない', () => {
+    const accounts = [bank, ic, nisa, card, bank2, bank3, qr, cash, card2, card3];
+    const txs = [
+      tx({ date: '2026-11-05', kind: 'expense', amount: 4000, accountId: 'card' }),
+      tx({ date: '2026-11-10', kind: 'transfer', amount: 10000, points: 500, accountId: 'card2', toAccountId: 'nisa' }),
+      tx({ date: '2026-11-20', kind: 'expense', amount: 30000, accountId: 'card3' }),
+      tx({ date: '2026-12-10', kind: 'transfer', amount: 4000, accountId: 'bank', toAccountId: 'card' }),
+    ];
+    const result = bankProjectedBalances(accounts, txs);
+    expect(result.unassignedCards).toEqual([]);
+    expect(
+      result.banks.map((b) => ({
+        id: b.bank.id,
+        balance: b.balance,
+        unpaid: b.unpaid,
+        projected: b.projected,
+        cards: b.cards.map((c) => [c.card.id, c.unpaid]),
+      })),
+    ).toEqual([
+      // 銀行: 残高 96,000 − (カード 0 + カード2 29,500) = 66,500
+      { id: 'bank', balance: 96000, unpaid: 29500, projected: 66500, cards: [['card', 0], ['card2', 29500]] },
+      // 銀行2: 残高 30,000 − カード3 35,000 = -5,000(残高不足見込み)
+      { id: 'bank2', balance: 30000, unpaid: 35000, projected: -5000, cards: [['card3', 35000]] },
+      // 銀行3: 紐づくカードなし
+      { id: 'bank3', balance: 50000, unpaid: 0, projected: 50000, cards: [] },
+    ]);
+  });
+
+  it('引落口座が未設定またはアーカイブ済みのカードは未割当に入り、使わなくなった口座・カードは除く', () => {
+    const archivedBank: Account = { ...bank2, archived: true };
+    const archivedCard: Account = { ...card2, archived: true };
+    const result = bankProjectedBalances([bank, archivedBank, card, archivedCard, card3, unassignedCard], []);
+    expect(result.banks.map((b) => ({ id: b.bank.id, unpaid: b.unpaid, projected: b.projected }))).toEqual([
+      { id: 'bank', unpaid: 0, projected: 100000 },
+    ]);
+    expect(result.unassignedCards.map((c) => [c.card.id, c.unpaid])).toEqual([
+      ['card3', 5000],
+      ['card4', 3000],
+    ]);
   });
 });
 

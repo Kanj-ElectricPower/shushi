@@ -23,7 +23,7 @@ import {
   usePendingStatements,
   useUserPrefs,
 } from '../db/schema';
-import { accountBalance, cardUnpaid, effectiveBalance, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
+import { accountBalance, bankProjectedBalances, cardUnpaid, effectiveBalance, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
 import { historyLink } from '../domain/history';
 import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
@@ -54,6 +54,7 @@ export function Home() {
   const cards = accounts.filter((a) => a.type === 'card');
   const nisa = accounts.filter((a) => a.type === 'nisa');
   const effective = effectiveBalance(data.accounts, data.transactions);
+  const bankProjected = bankProjectedBalances(data.accounts, data.transactions);
   // 投信のカード積立: 次の回の日程(申込締切までにポイント利用の設定を済ませるため)
   const plans = data.recurrings
     .filter((r) => r.active && r.freq === 'invest')
@@ -376,6 +377,50 @@ export function Home() {
                   <div className="num amount-val">{yen(effective.money)}</div>
                 </div>
               </div>
+              {bankProjected.banks.length > 0 && cards.length > 0 && (
+                <details className="card flush fold">
+                  <summary>カード未払い差引後の銀行残高(見込み)</summary>
+                  {bankProjected.banks.map((b) => (
+                    <button
+                      type="button"
+                      className="row"
+                      key={b.bank.id}
+                      onClick={() => navigate(historyLink({ accountId: b.bank.id }))}
+                    >
+                      <span className="row-icon">
+                        <AccountTypeIcon type={b.bank.type} size={17} />
+                      </span>
+                      <div className="main">
+                        <div className="title">{b.bank.name}</div>
+                        <div className="sub">
+                          {b.cards.length > 0 ? (
+                            <>
+                              <span className="num">残高 {yen(b.balance)}</span> <span className="num">− 未払い {yen(b.unpaid)}</span>
+                            </>
+                          ) : (
+                            '引落設定のカードなし'
+                          )}
+                        </div>
+                        {b.cards.length > 0 && (
+                          <div className="sub">{b.cards.map((c) => `${c.card.name} ${yen(c.unpaid)}`).join('・')}</div>
+                        )}
+                      </div>
+                      <div className="row-trailing">
+                        <span className={`num amount-val${b.projected < 0 ? ' expense' : ''}`}>{yen(b.projected)}</span>
+                        <IconChevronRight size={15} className="row-chevron" />
+                      </div>
+                    </button>
+                  ))}
+                  {bankProjected.unassignedCards.length > 0 && (
+                    <div className="row">
+                      <div className="main sub">
+                        引落口座が未設定のカード({bankProjected.unassignedCards.map((c) => `${c.card.name} ${yen(c.unpaid)}`).join('・')})は差し引いていません。
+                        <Link to="/settings/accounts">設定 → 口座・カード</Link>で引落口座を設定できます。
+                      </div>
+                    </div>
+                  )}
+                </details>
+              )}
             </>
           )}
 
