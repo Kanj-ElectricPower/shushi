@@ -66,6 +66,16 @@ export function effectiveBalance(accounts: Account[], txs: Tx[]): EffectiveBalan
   return { money, bond, unpaid, net: money + bond - unpaid };
 }
 
+/** 有効な NISA 口座の積立元本の合計(使わなくなった口座は除く)。 */
+export function nisaPrincipalTotal(accounts: Account[], txs: Tx[]): number {
+  let total = 0;
+  for (const account of accounts) {
+    if (account.archived || account.type !== 'nisa') continue;
+    total += accountBalance(account, txs);
+  }
+  return total;
+}
+
 export interface BankProjectedCard {
   card: Account;
   /** このカードの未払い額 */

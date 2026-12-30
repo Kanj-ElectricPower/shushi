@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { parseBackupJson, toBackupJson, toCsv } from './backup';
-import { accountBalance, bankProjectedBalances, cardRecurringId, cardStatements, cardUnpaid, effectiveBalance, nextCardPayment, pointsInvested } from './balance';
+import {
+  accountBalance,
+  bankProjectedBalances,
+  cardRecurringId,
+  cardStatements,
+  cardUnpaid,
+  effectiveBalance,
+  nextCardPayment,
+  nisaPrincipalTotal,
+  pointsInvested,
+} from './balance';
 import { isComplete, lastRecurringAmount, occurrences, pendingItems } from './recurring';
 import { annualIncome, monthSummary, refundableAmount, refundsOf, taxableYear, unsettledReimbursables } from './summary';
 import type { Account, AppData, IncomeSource, Recurring, Tx } from './types';
@@ -202,6 +212,16 @@ describe('実質残高', () => {
     expect(
       effectiveBalance([bank, { ...qr, archived: true }, { ...card2, archived: true }, { ...bond, openingBalance: 50000, archived: true }], []),
     ).toEqual({ money: 100000, bond: 0, unpaid: 0, net: 100000 });
+  });
+
+  it('NISA積立元本の合計は有効なNISA口座だけを合算し、ポイント利用分も含める', () => {
+    const nisa2: Account = { id: 'nisa2', name: 'NISA2', type: 'nisa', openingBalance: 20000, order: 8 };
+    const archivedNisa: Account = { id: 'nisa3', name: '旧NISA', type: 'nisa', openingBalance: 50000, archived: true, order: 9 };
+    const txs = [
+      tx({ date: '2026-11-10', kind: 'transfer', amount: 30000, points: 500, accountId: 'card', toAccountId: 'nisa' }),
+      tx({ date: '2026-11-15', kind: 'transfer', amount: 10000, accountId: 'bank', toAccountId: 'nisa2' }),
+    ];
+    expect(nisaPrincipalTotal([bank, nisa, nisa2, archivedNisa, bond], txs)).toBe(60000);
   });
 });
 

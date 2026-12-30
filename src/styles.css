@@ -295,8 +295,77 @@ h2 {
 
 .hero-footnote {
   font-size: 0.72rem;
-  opacity: 0.68;
+  opacity: 0.74;
+  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.hero-fold {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.hero-fold > summary {
+  padding: 2px 0;
+  font-size: 0.76rem;
+  font-weight: 500;
+  opacity: 0.82;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hero-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.hero-fold > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 1.6px solid currentColor;
+  border-bottom: 1.6px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 0.18s ease;
+  margin-right: 3px;
+  flex: none;
+}
+
+.hero-fold[open] > summary::after {
+  transform: rotate(-135deg);
+}
+
+.hero-fold-body {
   margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hero-fold-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.hero-fold-total-sub {
+  font-size: 0.72rem;
+  opacity: 0.76;
+  margin-top: 2px;
+}
+
+.hero-fold-total-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* 行リスト */

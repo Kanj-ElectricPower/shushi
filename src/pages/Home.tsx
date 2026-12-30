@@ -23,7 +23,17 @@ import {
   usePendingStatements,
   useUserPrefs,
 } from '../db/schema';
-import { accountBalance, bankProjectedBalances, cardUnpaid, effectiveBalance, isBond, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
+import {
+  accountBalance,
+  bankProjectedBalances,
+  cardUnpaid,
+  effectiveBalance,
+  isBond,
+  isMoney,
+  nextCardPayment,
+  nisaPrincipalTotal,
+  pointsInvested,
+} from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
 import { historyLink } from '../domain/history';
 import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
@@ -55,6 +65,7 @@ export function Home() {
   const cards = accounts.filter((a) => a.type === 'card');
   const nisa = accounts.filter((a) => a.type === 'nisa');
   const effective = effectiveBalance(data.accounts, data.transactions);
+  const nisaTotal = nisaPrincipalTotal(data.accounts, data.transactions);
   const bankProjected = bankProjectedBalances(data.accounts, data.transactions);
   // 投信のカード積立: 次の回の日程(申込締切までにポイント利用の設定を済ませるため)
   const plans = data.recurrings
@@ -193,9 +204,26 @@ export function Home() {
                   </div>
                 )}
               </div>
-              <div className="hero-footnote">
-                {bonds.length > 0 ? '国債は元本を含みます。NISAと現金は含みません。' : 'NISAと現金は含みません。'}
-              </div>
+              <details className="hero-fold">
+                <summary>{nisa.length > 0 ? 'NISA元本を含む合計・補足' : '計算の補足'}</summary>
+                <div className="hero-fold-body">
+                  {nisa.length > 0 && (
+                    <div className="hero-fold-total">
+                      <div>
+                        <div className="hero-metric-label">NISA元本を含む合計</div>
+                        <div className="hero-fold-total-sub num">
+                          実質残高 {yen(effective.net)} ＋ NISA元本 {yen(nisaTotal)}
+                        </div>
+                      </div>
+                      <div className="hero-fold-total-value">{yen(effective.net + nisaTotal)}</div>
+                    </div>
+                  )}
+                  <div className="hero-footnote">
+                    {bonds.length > 0 ? '国債は元本を含みます。NISAと現金は実質残高に含みません。' : 'NISAと現金は実質残高に含みません。'}
+                    {nisa.length > 0 && ' NISAは時価ではなく積立元本の累計です。'}
+                  </div>
+                </div>
+              </details>
             </div>
           )}
 
