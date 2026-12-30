@@ -541,7 +541,7 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
               <AmountInput value={points} onChange={setPoints} placeholder="0" />
             </Field>
             <p className="sub" style={{ marginTop: -4 }}>
-              積立元本には積立額の全額が入り、移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は「なし」にできます。収支には計上されません。
+              NISAの積立累計には積立額の全額が入り、移動元からはポイント分を引いた額だけが出ていきます。全額ポイントなら移動元は「なし」にできます。収支には計上されません。
               {cashPart !== undefined && cashPart >= 0 && ` 移動元から出る額: ${yen(cashPart)}`}
             </p>
           </>

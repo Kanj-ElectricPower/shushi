@@ -229,7 +229,7 @@ export function History() {
                   {selectedAccount.type === 'card'
                     ? '現在の未払い'
                     : selectedAccount.type === 'nisa'
-                      ? '積立元本の累計'
+                      ? '積立累計'
                       : selectedAccount.type === 'bond'
                         ? '現在の元本'
                         : '現在の残高'}

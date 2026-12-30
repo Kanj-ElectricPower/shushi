@@ -379,7 +379,7 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
             type === 'card'
               ? '記録開始時点の未払い額'
               : type === 'nisa'
-                ? '記録開始時点の積立元本'
+                ? '記録開始時点の積立累計'
                 : type === 'bond'
                   ? '記録開始時点の元本'
                   : '記録開始時点の残高'

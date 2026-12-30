@@ -205,14 +205,14 @@ export function Home() {
                 )}
               </div>
               <details className="hero-fold">
-                <summary>{nisa.length > 0 ? 'NISA元本を含む合計・補足' : '計算の補足'}</summary>
+                <summary>{nisa.length > 0 ? 'NISA積立累計を含む合計・補足' : '計算の補足'}</summary>
                 <div className="hero-fold-body">
                   {nisa.length > 0 && (
                     <div className="hero-fold-total">
                       <div>
-                        <div className="hero-metric-label">NISA元本を含む合計</div>
+                        <div className="hero-metric-label">NISA積立累計を含む合計</div>
                         <div className="hero-fold-total-sub num">
-                          実質残高 {yen(effective.net)} ＋ NISA元本 {yen(nisaTotal)}
+                          実質残高 {yen(effective.net)} ＋ NISA積立累計 {yen(nisaTotal)}
                         </div>
                       </div>
                       <div className="hero-fold-total-value">{yen(effective.net + nisaTotal)}</div>
@@ -220,7 +220,7 @@ export function Home() {
                   )}
                   <div className="hero-footnote">
                     {bonds.length > 0 ? '国債は元本を含みます。NISAと現金は実質残高に含みません。' : 'NISAと現金は実質残高に含みません。'}
-                    {nisa.length > 0 && ' NISAは時価ではなく積立元本の累計です。'}
+                    {nisa.length > 0 && ' NISAは評価額(時価)ではなく積立累計です。'}
                   </div>
                 </div>
               </details>
@@ -543,7 +543,7 @@ export function Home() {
                       </span>
                       <div className="main">
                         <div className="title">{a.name}</div>
-                        <div className="sub num">積立元本の累計{points > 0 && `(うちポイント ${yen(points)})`}</div>
+                        <div className="sub num">積立累計{points > 0 && `(うちポイント ${yen(points)})`}</div>
                         {waiting.firstTrade && (
                           <div className="sub num">
                             うち約定待ち {yen(waiting.amount)}({formatDate(waiting.firstTrade)}約定予定)
