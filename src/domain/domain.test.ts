@@ -144,6 +144,7 @@ describe('実質残高', () => {
   const cash: Account = { id: 'cash', name: '現金', type: 'cash', openingBalance: 0, order: 5 };
   // 記録開始時点で未払いが20,000円あるカード
   const card2: Account = { ...card, id: 'card2', name: 'カード2', openingBalance: -20000, order: 6 };
+  const bond: Account = { id: 'bond', name: '個人向け国債', type: 'bond', openingBalance: 0, order: 7 };
   const accounts = [bank, ic, nisa, card, qr, cash, card2];
 
   it('銀行・交通系IC・QR決済の残高から全カードの未払いを引き、NISAと現金は含めない', () => {
@@ -155,7 +156,7 @@ describe('実質残高', () => {
       tx({ date: '2026-11-05', kind: 'expense', amount: 4000, accountId: 'card' }),
     ];
     // 銀行 87,000 + IC 3,000 + QR 4,400 − (カード 4,000 + カード2 20,000)
-    expect(effectiveBalance(accounts, txs)).toEqual({ money: 94400, unpaid: 24000, net: 70400 });
+    expect(effectiveBalance(accounts, txs)).toEqual({ money: 94400, bond: 0, unpaid: 24000, net: 70400 });
   });
 
   it('カードを使った時点で減り、カードでのチャージと引き落としでは変わらない', () => {
@@ -167,17 +168,40 @@ describe('実質残高', () => {
     expect(net([use])).toBe(78000);
     expect(net([use, charge])).toBe(78000);
     expect(net([use, charge, payment])).toBe(78000);
-    expect(effectiveBalance(accounts, [use, charge, payment])).toEqual({ money: 98000, unpaid: 20000, net: 78000 });
+    expect(effectiveBalance(accounts, [use, charge, payment])).toEqual({ money: 98000, bond: 0, unpaid: 20000, net: 78000 });
   });
 
   it('NISAのクレカ積立は、ポイント分を引いたカードの利用額だけ減る', () => {
     const invest = tx({ date: '2026-11-20', kind: 'transfer', amount: 10000, points: 500, accountId: 'card', toAccountId: 'nisa' });
-    expect(effectiveBalance(accounts, [invest])).toEqual({ money: 105000, unpaid: 29500, net: 75500 });
+    expect(effectiveBalance(accounts, [invest])).toEqual({ money: 105000, bond: 0, unpaid: 29500, net: 75500 });
   });
 
-  it('未払いが残高を上回ればマイナスになり、使わなくなった口座・カードは含めない', () => {
+  it('国債の購入と償還・途中解約は通常の預金と区別しつつ元本を実質残高に含める', () => {
+    const withBond = [...accounts, bond];
+    const buy = tx({
+      date: '2026-11-15',
+      kind: 'transfer',
+      amount: 50000,
+      accountId: 'bank',
+      toAccountId: 'bond',
+      bondType: 'fixed5',
+      bondRate: 0.75,
+      bondMaturityDate: '2031-11-15',
+    });
+    const redeem = tx({ date: '2027-12-01', kind: 'transfer', amount: 20000, accountId: 'bond', toAccountId: 'bank' });
+    // 購入後: 銀行 50,000 + QR 5,000 = 55,000、国債 50,000、未払い 20,000 → 実質残高は変わらず 85,000
+    expect(effectiveBalance(withBond, [buy])).toEqual({ money: 55000, bond: 50000, unpaid: 20000, net: 85000 });
+    expect(accountBalance(bond, [buy])).toBe(50000);
+    // 途中解約後: 銀行 70,000 + QR 5,000 = 75,000、国債 30,000、未払い 20,000 → 実質残高は変わらず 85,000
+    expect(effectiveBalance(withBond, [buy, redeem])).toEqual({ money: 75000, bond: 30000, unpaid: 20000, net: 85000 });
+    expect(accountBalance(bond, [buy, redeem])).toBe(30000);
+  });
+
+  it('未払いが残高を上回ればマイナスになり、使わなくなった口座・カード・国債は含めない', () => {
     expect(effectiveBalance([{ ...bank, openingBalance: 15000 }, card2], []).net).toBe(-5000);
-    expect(effectiveBalance([bank, { ...qr, archived: true }, { ...card2, archived: true }], [])).toEqual({ money: 100000, unpaid: 0, net: 100000 });
+    expect(
+      effectiveBalance([bank, { ...qr, archived: true }, { ...card2, archived: true }, { ...bond, openingBalance: 50000, archived: true }], []),
+    ).toEqual({ money: 100000, bond: 0, unpaid: 0, net: 100000 });
   });
 });
 
@@ -186,12 +210,13 @@ describe('銀行口座ごとの見込み残高', () => {
   const bank3: Account = { id: 'bank3', name: '銀行3', type: 'bank', openingBalance: 50000, order: 5 };
   const qr: Account = { id: 'qr', name: 'QR決済', type: 'qr', openingBalance: 5000, order: 6 };
   const cash: Account = { id: 'cash', name: '現金', type: 'cash', openingBalance: 0, order: 7 };
+  const bond: Account = { id: 'bond', name: '個人向け国債', type: 'bond', openingBalance: 50000, order: 11 };
   const card2: Account = { ...card, id: 'card2', name: 'カード2', openingBalance: -20000, paymentAccountId: 'bank', order: 8 };
   const card3: Account = { ...card, id: 'card3', name: 'カード3', openingBalance: -5000, paymentAccountId: 'bank2', order: 9 };
   const unassignedCard: Account = { ...card, id: 'card4', name: '未設定カード', openingBalance: -3000, paymentAccountId: undefined, order: 10 };
 
-  it('引落口座ごとに紐づく全カードの未払い額を差し引き、銀行以外は含めない', () => {
-    const accounts = [bank, ic, nisa, card, bank2, bank3, qr, cash, card2, card3];
+  it('引落口座ごとに紐づく全カードの未払い額を差し引き、銀行以外(国債含む)は含めない', () => {
+    const accounts = [bank, ic, nisa, bond, card, bank2, bank3, qr, cash, card2, card3];
     const txs = [
       tx({ date: '2026-11-05', kind: 'expense', amount: 4000, accountId: 'card' }),
       tx({ date: '2026-11-10', kind: 'transfer', amount: 10000, points: 500, accountId: 'card2', toAccountId: 'nisa' }),
@@ -233,14 +258,17 @@ describe('銀行口座ごとの見込み残高', () => {
 });
 
 describe('月次収支', () => {
-  it('振替(NISA積立・チャージ)は収支に入れない', () => {
+  it('振替(NISA積立・国債購入・チャージ)は収支に入れない', () => {
+    const bond: Account = { id: 'bond', name: '国債', type: 'bond', openingBalance: 0, order: 7 };
     const txs = [
       tx({ date: '2026-11-05', kind: 'transfer', amount: 10000, accountId: 'bank', toAccountId: 'nisa' }),
       tx({ date: '2026-11-06', kind: 'transfer', amount: 3000, accountId: 'bank', toAccountId: 'ic' }),
+      tx({ date: '2026-11-07', kind: 'transfer', amount: 50000, accountId: 'bank', toAccountId: 'bond', bondType: 'fixed3', bondRate: 0.6 }),
     ];
     const s = monthSummary(txs, sources, '2026-11');
     expect([s.income, s.expense, s.net]).toEqual([0, 0, 0]);
     expect(accountBalance(nisa, txs)).toBe(10000);
+    expect(accountBalance(bond, txs)).toBe(50000);
   });
 
   it('カテゴリ別・目的タグ別に集計する', () => {
@@ -414,7 +442,7 @@ describe('バックアップ', () => {
 
   it('CSVは名称に変換し、カンマと引用符をエスケープする', () => {
     const lines = toCsv(data).split('\r\n');
-    expect(lines[1]).toBe('2026-11-01,支出,1200,,銀行,,食費,,,,,,,,,"ランチ, ""A""定食"');
+    expect(lines[1]).toBe('2026-11-01,支出,1200,,銀行,,食費,,,,,,,,,"ランチ, ""A""定食",,,');
   });
 });
 

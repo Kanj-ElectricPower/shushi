@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AccountTypeIcon, IconChevronRight, IconFilter, IconSearch } from '../components/Icons';
 import { MonthNav, Select, nameOf, signedYen, useData, yen } from '../components/ui';
 import { accountBalance, cardUnpaid, nextCardPayment, pointsInvested, tracksBalance, txEffect } from '../domain/balance';
-import { formatDate, monthOf, today } from '../domain/dates';
+import { formatDate, formatFullDate, monthOf, today } from '../domain/dates';
 import {
   accountPeriodSummary,
   accountRunningBalances,
@@ -16,7 +16,7 @@ import {
   type HistoryKindFilter,
   type HistoryScope,
 } from '../domain/history';
-import { ACCOUNT_TYPE_LABEL, type AppData, type Tx } from '../domain/types';
+import { ACCOUNT_TYPE_LABEL, BOND_TYPE_LABEL, type AppData, type Tx } from '../domain/types';
 
 export function txTitle(tx: Tx, data: AppData): string {
   switch (tx.kind) {
@@ -150,6 +150,7 @@ export function History() {
   const renderRunningLabel = (bal: number) => {
     if (!selectedAccount) return '';
     if (selectedAccount.type === 'nisa') return `累計 ${yen(bal)}`;
+    if (selectedAccount.type === 'bond') return `元本 ${yen(bal)}`;
     return `残高 ${yen(bal)}`;
   };
 
@@ -225,7 +226,13 @@ export function History() {
             {tracksBalance(selectedAccount) ? (
               <div className="account-summary-current">
                 <div className="sub">
-                  {selectedAccount.type === 'card' ? '現在の未払い' : selectedAccount.type === 'nisa' ? '積立元本の累計' : '現在の残高'}
+                  {selectedAccount.type === 'card'
+                    ? '現在の未払い'
+                    : selectedAccount.type === 'nisa'
+                      ? '積立元本の累計'
+                      : selectedAccount.type === 'bond'
+                        ? '現在の元本'
+                        : '現在の残高'}
                 </div>
                 <div className={`num account-summary-balance${selectedAccount.type !== 'card' && selectedCurrentBalance < 0 ? ' expense' : ''}`}>
                   {yen(selectedAccount.type === 'card' ? cardUnpaid(selectedAccount, data.transactions) : selectedCurrentBalance)}
@@ -269,6 +276,23 @@ export function History() {
                 <div>
                   <div className="label">件数</div>
                   <div className="value">{txs.length}件</div>
+                </div>
+              </>
+            ) : selectedAccount.type === 'bond' ? (
+              <>
+                <div>
+                  <div className="label">購入額</div>
+                  <div className="value income">{yen(periodSummary.inflow)}</div>
+                </div>
+                <div>
+                  <div className="label">償還・解約</div>
+                  <div className="value expense">{yen(periodSummary.outflow)}</div>
+                </div>
+                <div>
+                  <div className="label">期間増減</div>
+                  <div className={`value ${periodSummary.net < 0 ? 'expense' : periodSummary.net > 0 ? 'income' : ''}`}>
+                    {signedYen(periodSummary.net)}
+                  </div>
                 </div>
               </>
             ) : selectedAccount.type === 'cash' ? (
@@ -462,9 +486,14 @@ export function History() {
                         {[
                           tx.kind === 'expense' ? nameOf(data.tags, tx.tagId, '') : '',
                           tx.kind === 'transfer'
-                            ? tx.points
-                              ? `振替・うちポイント${yen(tx.points)}`
-                              : '振替'
+                            ? [
+                                tx.points ? `振替・うちポイント${yen(tx.points)}` : '振替',
+                                tx.bondType ? BOND_TYPE_LABEL[tx.bondType] : '',
+                                tx.bondRate !== undefined ? `年${tx.bondRate}%` : '',
+                                tx.bondMaturityDate ? `満期${formatFullDate(tx.bondMaturityDate)}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join('・')
                             : tx.beforeStart
                               ? tx.kind === 'expense'
                                 ? `${nameOf(data.accounts, tx.accountId)}・残高に含めない`

@@ -23,7 +23,7 @@ import {
   usePendingStatements,
   useUserPrefs,
 } from '../db/schema';
-import { accountBalance, bankProjectedBalances, cardUnpaid, effectiveBalance, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
+import { accountBalance, bankProjectedBalances, cardUnpaid, effectiveBalance, isBond, isMoney, nextCardPayment, pointsInvested } from '../domain/balance';
 import { formatDate, formatMonth, monthOf, today } from '../domain/dates';
 import { historyLink } from '../domain/history';
 import { awaitingTrade, formatInvestMonth, nextInvest } from '../domain/invest';
@@ -51,6 +51,7 @@ export function Home() {
   const pending = pendingItems(data.recurrings, data.accounts, data.transactions, todayDate);
   const accounts = data.accounts.filter((a) => !a.archived);
   const money = accounts.filter(isMoney);
+  const bonds = accounts.filter(isBond);
   const cards = accounts.filter((a) => a.type === 'card');
   const nisa = accounts.filter((a) => a.type === 'nisa');
   const effective = effectiveBalance(data.accounts, data.transactions);
@@ -169,22 +170,32 @@ export function Home() {
       </div>
       <div className="pc-grid">
         <div>
-          {/* カードがなければ残高の合計と同じ額になるので出さない */}
-          {money.length > 0 && cards.length > 0 && (
+          {/* カードや国債がなければ残高の合計と同じ額になるので出さない */}
+          {(money.length > 0 || bonds.length > 0) && (cards.length > 0 || bonds.length > 0) && (
             <div className="hero-card">
               <div className="hero-label">実質残高</div>
               <div className={`hero-amount${effective.net < 0 ? ' is-negative' : ''}`}>{yen(effective.net)}</div>
-              <div className="hero-breakdown">
+              <div className={`hero-breakdown${bonds.length > 0 && cards.length > 0 ? ' hero-breakdown--3' : ''}`}>
                 <div>
-                  <div className="hero-metric-label">残高の合計</div>
+                  <div className="hero-metric-label">{bonds.length > 0 ? '預金・IC・QR' : '残高の合計'}</div>
                   <div className="hero-metric-value">{yen(effective.money)}</div>
                 </div>
-                <div>
-                  <div className="hero-metric-label">カードの未払い</div>
-                  <div className="hero-metric-value">−{yen(effective.unpaid)}</div>
-                </div>
+                {bonds.length > 0 && (
+                  <div>
+                    <div className="hero-metric-label">国債(元本)</div>
+                    <div className="hero-metric-value">{yen(effective.bond)}</div>
+                  </div>
+                )}
+                {cards.length > 0 && (
+                  <div>
+                    <div className="hero-metric-label">カードの未払い</div>
+                    <div className="hero-metric-value">−{yen(effective.unpaid)}</div>
+                  </div>
+                )}
               </div>
-              <div className="hero-footnote">NISAと現金は含みません。</div>
+              <div className="hero-footnote">
+                {bonds.length > 0 ? '国債は元本を含みます。NISAと現金は含みません。' : 'NISAと現金は含みません。'}
+              </div>
             </div>
           )}
 
@@ -271,7 +282,7 @@ export function Home() {
             </div>
           )}
 
-          {money.length === 0 && (
+          {money.length === 0 && bonds.length === 0 && (
             <div className="notice">
               <span className="notice-icon">
                 <IconInfo size={18} />
@@ -421,6 +432,35 @@ export function Home() {
                   )}
                 </details>
               )}
+            </>
+          )}
+
+          {bonds.length > 0 && (
+            <>
+              <h2>国債</h2>
+              <div className="card flush">
+                {bonds.map((a) => (
+                  <button type="button" className="row" key={a.id} onClick={() => navigate(historyLink({ accountId: a.id }))}>
+                    <span className="row-icon">
+                      <AccountTypeIcon type={a.type} size={17} />
+                    </span>
+                    <div className="main">
+                      <div className="title">{a.name}</div>
+                      <div className="sub">元本(実質残高に含む)</div>
+                    </div>
+                    <div className="row-trailing">
+                      <span className="num amount-val">{yen(accountBalance(a, data.transactions))}</span>
+                      <IconChevronRight size={15} className="row-chevron" />
+                    </div>
+                  </button>
+                ))}
+                {bonds.length > 1 && (
+                  <div className="row total-row">
+                    <div className="main sub">合計</div>
+                    <div className="num amount-val">{yen(effective.bond)}</div>
+                  </div>
+                )}
+              </div>
             </>
           )}
 

@@ -92,7 +92,7 @@ const SETTING_GROUPS: { id: SettingGroup; label: string }[] = [
 ];
 
 const SECTIONS: { id: string; name: string; hint: string; group: SettingGroup; icon: ReactNode }[] = [
-  { id: 'accounts', name: '口座・カード', hint: '銀行、交通系IC、QR決済、カードの締め日・引落日', group: 'basic', icon: <IconWallet size={18} /> },
+  { id: 'accounts', name: '口座・カード', hint: '銀行、交通系IC、QR決済、国債、カードの締め日・引落日', group: 'basic', icon: <IconWallet size={18} /> },
   { id: 'categories', name: 'カテゴリ', hint: '支出を「何に払ったか」で分ける', group: 'basic', icon: <IconCategory size={18} /> },
   { id: 'tags', name: '目的タグ', hint: '支出を「何のためか」で分ける', group: 'basic', icon: <IconTag size={18} /> },
   { id: 'sources', name: '収入源', hint: 'バイト先、所得区分、源泉徴収の有無', group: 'basic', icon: <IconTrendUp size={18} /> },
@@ -291,7 +291,7 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
       : undefined;
     if (labelOwner) return setError(`明細の支払元の名前「${label}」は「${labelOwner.name}」で使っています`);
     let statementSmallUse: Account['statementSmallUse'];
-    if (type !== 'cash' && type !== 'nisa' && (smallMax.trim() || smallCategoryId)) {
+    if (type !== 'cash' && type !== 'nisa' && type !== 'bond' && (smallMax.trim() || smallCategoryId)) {
       const maxAmount = parseAmount(smallMax);
       if (maxAmount === undefined || Number.isNaN(maxAmount) || maxAmount <= 0 || !smallCategoryId) {
         return setError('少額の利用のカテゴリは、金額(1円以上)とカテゴリの両方を入れてください');
@@ -322,7 +322,7 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
       type,
       openingBalance,
       archived: archived || undefined,
-      statementLabel: label || undefined,
+      statementLabel: type !== 'cash' && type !== 'nisa' && type !== 'bond' ? label || undefined : undefined,
       statementIgnored: account?.statementIgnored,
       statementSmallUse,
     };
@@ -360,7 +360,7 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
       }}
     >
       <Field label="名前">
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例: ○○銀行、Suica、PayPay" />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例: ○○銀行、Suica、個人向け国債" />
       </Field>
       <Field label={used ? '種類(記録があるため変更できません)' : '種類'}>
         <select value={type} onChange={(e) => setType(e.target.value as AccountType)} disabled={used}>
@@ -374,9 +374,24 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
       {type === 'cash' ? (
         <p className="sub">現金は収入・支出だけを記録し、残高は管理しません。</p>
       ) : dues.length > 0 ? null : (
-        <Field label={type === 'card' ? '記録開始時点の未払い額' : type === 'nisa' ? '記録開始時点の積立元本' : '記録開始時点の残高'}>
+        <Field
+          label={
+            type === 'card'
+              ? '記録開始時点の未払い額'
+              : type === 'nisa'
+                ? '記録開始時点の積立元本'
+                : type === 'bond'
+                  ? '記録開始時点の元本'
+                  : '記録開始時点の残高'
+          }
+        >
           <AmountInput value={opening} onChange={setOpening} allowNegative />
         </Field>
+      )}
+      {type === 'bond' && (
+        <p className="sub">
+          日本国債の元本を管理します。元本は実質残高に含めつつ、ホーム画面では通常の預金と分けて表示します。
+        </p>
       )}
       {type === 'card' && (
         <>
@@ -433,7 +448,7 @@ function AccountForm({ account, onClose }: { account?: Account; onClose: () => v
           )}
         </>
       )}
-      {type !== 'cash' && type !== 'nisa' && (
+      {type !== 'cash' && type !== 'nisa' && type !== 'bond' && (
         <>
           <Field label="記録漏れチェックでの支払元の名前(任意)">
             <input value={statementLabel} onChange={(e) => setStatementLabel(e.target.value)} placeholder="例: Suica" />
@@ -677,7 +692,11 @@ function TemplateFields({
   const accounts = data.accounts.filter((a) => !a.archived);
   const set = (patch: Partial<TxTemplate>) => onChange({ ...value, ...patch });
   const fromOptions =
-    value.kind === 'income' ? accounts.filter((a) => a.type !== 'card' && a.type !== 'nisa') : accounts.filter((a) => a.type !== 'nisa');
+    value.kind === 'income'
+      ? accounts.filter((a) => a.type !== 'card' && a.type !== 'nisa' && a.type !== 'bond')
+      : value.kind === 'transfer'
+        ? accounts.filter((a) => a.type !== 'nisa')
+        : accounts.filter((a) => a.type !== 'nisa' && a.type !== 'bond');
   const isNisa = (id?: string) => data.accounts.find((a) => a.id === id)?.type === 'nisa';
   // NISAへの積立は、毎回同じだけ使うポイントを決めておける
   const showPoints = value.kind === 'transfer' && isNisa(value.toAccountId);
@@ -1155,16 +1174,18 @@ function ReconcileRow({ account }: { account: Account }) {
     setDone(`${signedYen(diff)} を不明金として記録しました。`);
   };
 
+  const isBondAccount = account.type === 'bond';
+
   return (
     <div className="card">
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
         <strong>{account.name}</strong>
         <span className="num">
-          <span className="sub">アプリ上の{isCard ? '未払い' : '残高'} </span>
+          <span className="sub">アプリ上の{isCard ? '未払い' : isBondAccount ? '元本' : '残高'} </span>
           {yen(shown)}
         </span>
       </div>
-      <Field label={isCard ? '実際の未払い額(カード会社のアプリ等で確認)' : '実際の残高'}>
+      <Field label={isCard ? '実際の未払い額(カード会社のアプリ等で確認)' : isBondAccount ? '実際の元本' : '実際の残高'}>
         <AmountInput
           value={actual}
           allowNegative
@@ -1196,7 +1217,9 @@ function ReconcileRow({ account }: { account: Account }) {
 
 function ReconcileSection() {
   const data = useData();
-  const accounts = data.accounts.filter((a) => !a.archived && (a.type === 'bank' || a.type === 'ic' || a.type === 'qr' || a.type === 'card'));
+  const accounts = data.accounts.filter(
+    (a) => !a.archived && (a.type === 'bank' || a.type === 'ic' || a.type === 'qr' || a.type === 'bond' || a.type === 'card'),
+  );
   return (
     <>
       <p className="sub">
@@ -1227,7 +1250,9 @@ function SummaryLines({ summary }: { summary: DataVerificationSummary }) {
         {summary.totals.adjustmentCount > 0 && ` / 調整 ${summary.totals.adjustmentCount}件(${signedYen(summary.totals.adjustmentAmount)})`}
       </div>
       <div className="num">
-        残高の合計 {yen(summary.effective.money)} − カード未払い {yen(summary.effective.unpaid)} ＝ 実質残高 {yen(summary.effective.net)}
+        {summary.effective.bond > 0
+          ? `預金等 ${yen(summary.effective.money)} ＋ 国債 ${yen(summary.effective.bond)} − カード未払い ${yen(summary.effective.unpaid)} ＝ 実質残高 ${yen(summary.effective.net)}`
+          : `残高の合計 ${yen(summary.effective.money)} − カード未払い ${yen(summary.effective.unpaid)} ＝ 実質残高 ${yen(summary.effective.net)}`}
       </div>
     </div>
   );

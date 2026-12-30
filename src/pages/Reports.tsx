@@ -266,7 +266,7 @@ export function Reports() {
               </div>
             </div>
             <p className="sub" style={{ margin: '10px 0 0' }}>
-              振替(カード引落・チャージ・NISA積立)と立替分は含みません。
+              振替(カード引落・チャージ・NISA積立・国債購入など)と立替分は含みません。
             </p>
           </div>
 

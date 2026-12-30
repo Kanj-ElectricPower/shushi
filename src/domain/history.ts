@@ -1,7 +1,7 @@
 import { tracksBalance, txEffect } from './balance';
 import { monthOf } from './dates';
 import { bookedDate } from './summary';
-import type { Account, AppData, Tx } from './types';
+import { BOND_TYPE_LABEL, type Account, type AppData, type Tx } from './types';
 
 export type HistoryScope = 'month' | 'all';
 export type HistoryDateBasis = 'date' | 'booked';
@@ -85,6 +85,9 @@ export function filterHistory(data: AppData, filter: HistoryFilter): Tx[] {
           tx.categoryId ? (categoryNames.get(tx.categoryId) ?? '') : '',
           tx.tagId ? (tagNames.get(tx.tagId) ?? '') : '',
           tx.incomeSourceId ? (sourceNames.get(tx.incomeSourceId) ?? '') : '',
+          tx.bondType ? BOND_TYPE_LABEL[tx.bondType] : '',
+          tx.bondRate !== undefined ? String(tx.bondRate) : '',
+          tx.bondMaturityDate ?? '',
         ]
           .join(' ')
           .toLowerCase();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseBackupJson, toBackupJson } from './backup';
+import { parseBackupJson, toBackupJson, toCsv } from './backup';
 import { cleanAppDataForBackup, compareVerificationSummaries, summarizeAppData } from './migration';
 import type { AppData } from './types';
 
@@ -81,5 +81,46 @@ describe('migration verification & backup compatibility', () => {
     const restored = parseBackupJson(json);
     const result = compareVerificationSummaries(summarizeAppData(base), summarizeAppData(restored));
     expect(result.matched).toBe(true);
+  });
+
+  it('国債口座と国債購入詳細がバックアップ照合とCSV書き出しに正しく反映される', () => {
+    const base = sampleData();
+    const withBond: AppData = {
+      ...base,
+      accounts: [...base.accounts, { id: 'bond-1', name: '個人向け国債', type: 'bond', openingBalance: 0, order: 3 }],
+      transactions: [
+        ...base.transactions,
+        {
+          id: 'tx-bond',
+          date: '2026-04-28',
+          kind: 'transfer',
+          amount: 50000,
+          accountId: 'bank-1',
+          toAccountId: 'bond-1',
+          bondType: 'var10',
+          bondRate: 0.92,
+          bondMaturityDate: '2036-04-28',
+          createdAt: 8,
+        },
+      ],
+    };
+    const summary = summarizeAppData(withBond);
+    expect(summary.effective.bond).toBe(50000);
+    expect(summary.effective.net).toBe(summary.effective.money + summary.effective.bond - summary.effective.unpaid);
+
+    const restored = parseBackupJson(toBackupJson(cleanAppDataForBackup(withBond), '2026-04-30T00:00:00.000Z'));
+    expect(compareVerificationSummaries(summary, summarizeAppData(restored)).matched).toBe(true);
+
+    const broken: AppData = {
+      ...withBond,
+      accounts: withBond.accounts.map((a) => (a.id === 'bond-1' ? { ...a, openingBalance: 10000 } : a)),
+    };
+    const diff = compareVerificationSummaries(summary, summarizeAppData(broken));
+    expect(diff.matched).toBe(false);
+    expect(diff.diffs.some((d) => d.label === '国債元本の合計')).toBe(true);
+
+    const csv = toCsv(withBond);
+    expect(csv).toContain('国債種類,年利率(%),満期日');
+    expect(csv).toContain('変動10年,0.92,2036-04-28');
   });
 });

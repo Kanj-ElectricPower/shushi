@@ -1,6 +1,9 @@
 import type { BusinessDayShift } from './holidays';
 
-export type AccountType = 'bank' | 'ic' | 'qr' | 'card' | 'nisa' | 'cash';
+export type AccountType = 'bank' | 'ic' | 'qr' | 'card' | 'nisa' | 'bond' | 'cash';
+
+/** 国債の種類(固定3年・固定5年・変動10年・その他) */
+export type BondType = 'fixed3' | 'fixed5' | 'var10' | 'other';
 
 export interface Account {
   id: string;
@@ -93,6 +96,12 @@ export interface Tx {
   tradeDate?: string;
   /** 投信のカード積立: 実際の受渡日(空なら予定日) */
   settleDate?: string;
+  /** 振替(国債購入): 国債の種類(固定3年・固定5年・変動10年・その他) */
+  bondType?: BondType;
+  /** 振替(国債購入): 購入時の年利率(%) */
+  bondRate?: number;
+  /** 振替(国債購入): 満期日(YYYY-MM-DD) */
+  bondMaturityDate?: string;
   memo?: string;
   createdAt: number;
 }
@@ -216,7 +225,22 @@ export const ACCOUNT_TYPE_LABEL: Record<AccountType, string> = {
   qr: 'QR決済',
   card: 'クレジットカード',
   nisa: 'NISA',
+  bond: '国債',
   cash: '現金',
+};
+
+export const BOND_TYPE_LABEL: Record<BondType, string> = {
+  fixed3: '固定3年',
+  fixed5: '固定5年',
+  var10: '変動10年',
+  other: 'その他',
+};
+
+/** 国債の種類ごとの満期までの標準年数(目安入力の補助用) */
+export const BOND_TYPE_YEARS: Partial<Record<BondType, number>> = {
+  fixed3: 3,
+  fixed5: 5,
+  var10: 10,
 };
 
 export const INCOME_TYPE_LABEL: Record<IncomeType, string> = {

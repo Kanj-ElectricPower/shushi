@@ -9,10 +9,10 @@ import {
   saveTx,
   setPendingStatementStatus,
 } from '../db/schema';
-import { addDays, formatDate, today } from '../domain/dates';
+import { addDays, addYears, formatDate, formatFullDate, today } from '../domain/dates';
 import { formatInvestMonth, investMonthOf, investSchedule, sourceCard } from '../domain/invest';
 import { bookedDate, refundableAmount, refundsOf, unsettledReimbursables } from '../domain/summary';
-import type { Account, Tx, TxKind } from '../domain/types';
+import { BOND_TYPE_LABEL, BOND_TYPE_YEARS, type Account, type BondType, type Tx, type TxKind } from '../domain/types';
 import { AmountInput } from './AmountInput';
 import { IconAlert, IconChevronRight, IconInfo } from './Icons';
 import { InvestScheduleTable } from './InvestScheduleTable';
@@ -23,6 +23,20 @@ const KINDS: { id: TxKind; name: string }[] = [
   { id: 'income', name: '収入' },
   { id: 'transfer', name: '振替' },
 ];
+
+const BOND_TYPE_OPTIONS = (Object.keys(BOND_TYPE_LABEL) as BondType[]).map((id) => ({ id, name: BOND_TYPE_LABEL[id] }));
+
+/** 年利率(%)の入力を数値にする。空欄は undefined、不正な書式は NaN。 */
+function parseRate(input: string): number | undefined {
+  const normalized = input
+    .trim()
+    .replace(/[０-９．％]/g, (c) => (c === '．' ? '.' : c === '％' ? '%' : String.fromCharCode(c.charCodeAt(0) - 0xfee0)))
+    .replace(/%$/, '')
+    .trim();
+  if (!normalized) return undefined;
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return NaN;
+  return Number(normalized);
+}
 
 const LAST_ACCOUNT_KEY = { expense: 'lastExpenseAccount', income: 'lastIncomeAccount' } as const;
 
@@ -89,6 +103,9 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
   const [beforeStart, setBeforeStart] = useState(base.beforeStart ?? false);
   const [tradeDate, setTradeDate] = useState(base.tradeDate ?? '');
   const [settleDate, setSettleDate] = useState(base.settleDate ?? '');
+  const [bondType, setBondType] = useState<BondType | ''>(base.bondType ?? '');
+  const [bondRate, setBondRate] = useState(base.bondRate !== undefined ? String(base.bondRate) : '');
+  const [bondMaturityDate, setBondMaturityDate] = useState(base.bondMaturityDate ?? '');
   const [settledIds, setSettledIds] = useState<string[]>(() =>
     editing
       ? data.transactions.filter((t) => t.settledByTxId === editing.id).map((t) => t.id)
@@ -130,6 +147,9 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
     setBeforeStart(latestEditing.beforeStart ?? false);
     setTradeDate(latestEditing.tradeDate ?? '');
     setSettleDate(latestEditing.settleDate ?? '');
+    setBondType(latestEditing.bondType ?? '');
+    setBondRate(latestEditing.bondRate !== undefined ? String(latestEditing.bondRate) : '');
+    setBondMaturityDate(latestEditing.bondMaturityDate ?? '');
     setSettledIds(data.transactions.filter((t) => t.settledByTxId === latestEditing.id).map((t) => t.id));
     setOpenedUpdatedAt(latestMeta?.updatedAt);
     toast('最新の内容を読み込みました');
@@ -139,17 +159,26 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
   const accounts = data.accounts.filter(active);
   const accountOptions =
     kind === 'income'
-      ? accounts.filter((a) => a.type !== 'card' && a.type !== 'nisa')
+      ? accounts.filter((a) => a.type !== 'card' && a.type !== 'nisa' && a.type !== 'bond')
       : kind === 'adjustment'
         ? accounts
-        : accounts.filter((a) => a.type !== 'nisa');
+        : kind === 'transfer'
+          ? accounts.filter((a) => a.type !== 'nisa')
+          : accounts.filter((a) => a.type !== 'nisa' && a.type !== 'bond');
   const selectedAccount = accountByKind[kind];
   const accountId = accountOptions.some((a) => a.id === selectedAccount) ? selectedAccount : undefined;
   const setAccountId = (id: string) => setAccountByKind((prev) => ({ ...prev, [kind]: id }));
   const toOptions = accounts.filter((a) => a.id !== accountId);
   const toAccountId = toOptions.some((a) => a.id === selectedTo) ? selectedTo : undefined;
+  const fromAccount = data.accounts.find((a) => a.id === accountId);
+  const toAccount = data.accounts.find((a) => a.id === toAccountId);
   // NISAへの積立は、ポイントで払った分を分けて記録できる(全額ポイントなら移動元はなし)
-  const showPoints = kind === 'transfer' && data.accounts.find((a) => a.id === toAccountId)?.type === 'nisa';
+  const showPoints = kind === 'transfer' && toAccount?.type === 'nisa';
+  // 国債の購入(銀行等 → 国債)と償還・解約(国債 → 銀行等)
+  const isBondPurchase = kind === 'transfer' && toAccount?.type === 'bond';
+  const isBondRedemption = kind === 'transfer' && fromAccount?.type === 'bond';
+  const bondYears = bondType ? BOND_TYPE_YEARS[bondType] : undefined;
+  const suggestedMaturity = isBondPurchase && bondYears && /^\d{4}-\d{2}-\d{2}$/.test(date) ? addYears(date, bondYears) : undefined;
   const amountValue = parseAmount(amount);
   const pointsValue = showPoints ? parseAmount(points) : undefined;
   const cashPart =
@@ -215,6 +244,13 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
     if (kind === 'income' && !incomeSourceId) return setError('収入源を選んでください');
     if (kind === 'transfer' && (!toAccountId || toAccountId === accountId)) return setError('移動元と異なる移動先を選んでください');
     if (schedule && tradeDate && settleDate && settleDate < tradeDate) return setError('受渡日は約定日より後の日にしてください');
+    const rateValue = isBondPurchase ? parseRate(bondRate) : undefined;
+    if (rateValue !== undefined && (Number.isNaN(rateValue) || !Number.isFinite(rateValue) || rateValue < 0 || rateValue > 100)) {
+      return setError('年利率は0〜100の数値で入力してください');
+    }
+    if (isBondPurchase && bondMaturityDate && bondMaturityDate < date) {
+      return setError('満期日は日付より後の日にしてください');
+    }
     const g = showTax ? parseAmount(gross) : undefined;
     const w = showTax ? parseAmount(withholding) : undefined;
     if (Number.isNaN(g) || Number.isNaN(w) || (g ?? 0) < 0 || (w ?? 0) < 0) return setError('額面・源泉徴収額は0以上の整数で入力してください');
@@ -252,6 +288,11 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
       if (pointsValue) tx.points = pointsValue;
       if (schedule && tradeDate) tx.tradeDate = tradeDate;
       if (schedule && settleDate) tx.settleDate = settleDate;
+      if (isBondPurchase) {
+        if (bondType) tx.bondType = bondType;
+        if (rateValue !== undefined) tx.bondRate = rateValue;
+        if (bondMaturityDate) tx.bondMaturityDate = bondMaturityDate;
+      }
     }
     // 収入なら精算の紐付けを付け直す(立替精算以外に変えたときは外す)
     await saveTx(tx, kind === 'income' ? (isReimbursement ? settledIds : []) : editing?.kind === 'income' ? [] : undefined);
@@ -264,6 +305,9 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
       setGross('');
       setWithholding('');
       setPoints('');
+      setBondType('');
+      setBondRate('');
+      setBondMaturityDate('');
       setMemo('');
       setSeparateUse(false);
       setUseDate('');
@@ -311,6 +355,9 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
       gross: editing.gross,
       withholding: editing.withholding,
       reimbursable: editing.reimbursable,
+      bondType: editing.bondType,
+      bondRate: editing.bondRate,
+      bondMaturityDate: editing.bondMaturityDate,
       memo: editing.memo,
     };
     navigate('/entry', { state: { initial: copy, title: '記録の複製' } });
@@ -417,7 +464,19 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
 
         <Field
           label={
-            isRefund ? '返金額' : kind === 'income' ? (showTax ? '手取り額(入金額)' : '金額(入金額)') : showPoints ? '積立額(ポイント分を含む)' : '金額'
+            isRefund
+              ? '返金額'
+              : kind === 'income'
+                ? showTax
+                  ? '手取り額(入金額)'
+                  : '金額(入金額)'
+                : showPoints
+                  ? '積立額(ポイント分を含む)'
+                  : isBondPurchase
+                    ? '購入金額(元本)'
+                    : isBondRedemption
+                      ? '償還・解約額(元本)'
+                      : '金額'
           }
         >
           <div className={`amount-box${isRefund || kind === 'income' ? ' is-income' : kind === 'expense' ? ' is-expense' : ''}`}>
@@ -471,9 +530,9 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
             </Field>
           )}
         </div>
-        {kind === 'transfer' && !showPoints && (
+        {kind === 'transfer' && !showPoints && !isBondPurchase && !isBondRedemption && (
           <p className="sub" style={{ marginTop: -4 }}>
-            チャージ・ATM引き出し・カードの引き落とし・NISA積立など。収支には計上されません。
+            チャージ・ATM引き出し・カードの引き落とし・NISA積立・国債購入など。収支には計上されません。
           </p>
         )}
         {showPoints && (
@@ -486,6 +545,42 @@ export function EntryForm({ initial, initialSettledIds, pendingStatementId, edit
               {cashPart !== undefined && cashPart >= 0 && ` 移動元から出る額: ${yen(cashPart)}`}
             </p>
           </>
+        )}
+        {isBondPurchase && (
+          <>
+            <div className="grid2">
+              <Field label="国債の種類(任意)">
+                <Select value={bondType} onChange={(v) => setBondType(v as BondType | '')} options={BOND_TYPE_OPTIONS} empty="未設定" />
+              </Field>
+              <Field label="年利率(%, 任意)">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={bondRate}
+                  onChange={(e) => setBondRate(e.target.value)}
+                  placeholder="例: 0.75"
+                />
+              </Field>
+            </div>
+            <Field label="満期日(任意)">
+              <input type="date" value={bondMaturityDate} onChange={(e) => setBondMaturityDate(e.target.value)} />
+              {suggestedMaturity && bondMaturityDate !== suggestedMaturity && (
+                <div className="chips" style={{ marginTop: 8 }}>
+                  <button type="button" className="chip chip-compact" onClick={() => setBondMaturityDate(suggestedMaturity)}>
+                    購入日の{bondYears}年後({formatFullDate(suggestedMaturity)})を入力
+                  </button>
+                </div>
+              )}
+            </Field>
+            <p className="sub" style={{ marginTop: -4 }}>
+              国債の元本は実質残高に含まれます(通常の預金とは分けて表示)。収支には計上されません。
+            </p>
+          </>
+        )}
+        {isBondRedemption && !isBondPurchase && (
+          <p className="sub" style={{ marginTop: -4 }}>
+            満期償還や途中解約で戻った元本を記録します。利子や中途換金調整額は別途「収入」等で記録してください。収支には計上されません。
+          </p>
         )}
 
         <Field label={isRefund ? '返金日(戻った日)' : hasUseDate ? '購入日(支払った日)' : schedule ? '日付(カード利用日)' : '日付'}>

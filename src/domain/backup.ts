@@ -1,4 +1,4 @@
-import type { AppData, Tx } from './types';
+import { BOND_TYPE_LABEL, type AppData, type Tx } from './types';
 
 export const BACKUP_VERSION = 2;
 /** 後から追加した表。古いバックアップに無ければ空として読む */
@@ -54,7 +54,27 @@ export function toCsv(data: AppData): string {
   const category = name(data.categories);
   const tag = name(data.tags);
   const source = name(data.incomeSources);
-  const header = ['日付', '種類', '金額', 'うちポイント', '口座', '振替先', 'カテゴリ', '目的タグ', '収入源', '額面', '源泉徴収額', '立替', '精算済み', '記録開始前', '計上日', 'メモ'];
+  const header = [
+    '日付',
+    '種類',
+    '金額',
+    'うちポイント',
+    '口座',
+    '振替先',
+    'カテゴリ',
+    '目的タグ',
+    '収入源',
+    '額面',
+    '源泉徴収額',
+    '立替',
+    '精算済み',
+    '記録開始前',
+    '計上日',
+    'メモ',
+    '国債種類',
+    '年利率(%)',
+    '満期日',
+  ];
   const rows = [...data.transactions]
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt)
     .map((tx) => [
@@ -74,6 +94,9 @@ export function toCsv(data: AppData): string {
       tx.beforeStart ? '開始前' : '',
       tx.useDate,
       tx.memo,
+      tx.bondType ? BOND_TYPE_LABEL[tx.bondType] : '',
+      tx.bondRate,
+      tx.bondMaturityDate,
     ]);
   return '﻿' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }

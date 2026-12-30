@@ -37,6 +37,11 @@ export function addDays(date: string, delta: number): string {
   return toYmd(new Date(y, m - 1, d + delta));
 }
 
+export function addYears(date: string, deltaYears: number): string {
+  const { y, m, d } = parseYmd(date);
+  return dateInMonth(y + deltaYears, m, d);
+}
+
 /** from から to までの日数(to が前なら負)。 */
 export function daysBetween(from: string, to: string): number {
   const a = parseYmd(from);
@@ -54,6 +59,11 @@ const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 export function formatDate(date: string): string {
   const { m, d } = parseYmd(date);
   return `${m}/${d}(${WEEKDAYS[weekdayOf(date)]})`;
+}
+
+export function formatFullDate(date: string): string {
+  const { y, m, d } = parseYmd(date);
+  return `${y}/${m}/${d}`;
 }
 
 export function formatMonth(month: string): string {

@@ -352,6 +352,18 @@ export function IconGoogle({ size = 18, className }: IconProps) {
   );
 }
 
+export function IconBond({ size = 18, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="4" y="3.5" width="16" height="17" rx="2.5" />
+      <path d="M8 8.5h8" />
+      <path d="M8 12h8" />
+      <path d="M8 15.5h4" />
+      <circle cx="15.5" cy="15.5" r="1.5" />
+    </svg>
+  );
+}
+
 export function AccountTypeIcon({ type, size = 18 }: { type: AccountType; size?: number }) {
   switch (type) {
     case 'bank':
@@ -364,6 +376,8 @@ export function AccountTypeIcon({ type, size = 18 }: { type: AccountType; size?:
       return <IconSmartphone size={size} />;
     case 'nisa':
       return <IconTrendUp size={size} />;
+    case 'bond':
+      return <IconBond size={size} />;
     case 'cash':
     default:
       return <IconWallet size={size} />;

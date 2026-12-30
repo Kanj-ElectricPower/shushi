@@ -49,7 +49,7 @@ export function evaluateBulkApproval(
   if (!r.row.date || !Number.isInteger(r.row.amount) || r.row.amount <= 0) return undefined;
 
   const account = ctx.accounts.find((a) => a.id === r.accountId && !a.archived);
-  if (!account || account.type === 'nisa') return undefined;
+  if (!account || account.type === 'nisa' || account.type === 'bond') return undefined;
 
   const memo = r.row.description.trim() || undefined;
   const pendingStatementId = r.row.pendingStatementId;
@@ -78,7 +78,9 @@ export function evaluateBulkApproval(
 
   if (r.row.type === 'transfer') {
     const toId = counterpartAccount(r, allRows, ctx.accounts);
-    const toAcc = ctx.accounts.find((a) => a.id === toId && !a.archived && a.id !== account.id && a.type !== 'nisa');
+    const toAcc = ctx.accounts.find(
+      (a) => a.id === toId && !a.archived && a.id !== account.id && a.type !== 'nisa' && a.type !== 'bond',
+    );
     if (!toAcc) return undefined;
 
     return {
@@ -98,7 +100,9 @@ export function evaluateBulkApproval(
 
   if (r.row.type === 'charge') {
     const fromId = counterpartAccount(r, allRows, ctx.accounts);
-    const fromAcc = ctx.accounts.find((a) => a.id === fromId && !a.archived && a.id !== account.id && a.type !== 'nisa');
+    const fromAcc = ctx.accounts.find(
+      (a) => a.id === fromId && !a.archived && a.id !== account.id && a.type !== 'nisa' && a.type !== 'bond',
+    );
     if (!fromAcc) return undefined;
 
     return {

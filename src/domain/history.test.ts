@@ -132,4 +132,42 @@ describe('history filtering & search params', () => {
     expect(map.get('b4')).toBe(accountBalance(bank, txs));
     expect(accountRunningBalances(cash, txs).size).toBe(0);
   });
+
+  it('国債口座の購入・償還の期間集計、時点元本推移、国債詳細でのキーワード検索ができる', () => {
+    const bank: Account = { id: 'bank-1', name: '銀行', type: 'bank', openingBalance: 200000, order: 0 };
+    const bond: Account = { id: 'bond-1', name: '個人向け国債', type: 'bond', openingBalance: 10000, order: 1 };
+    const txs: Tx[] = [
+      {
+        id: 'bd1',
+        date: '2026-04-02',
+        kind: 'transfer',
+        amount: 100000,
+        accountId: 'bank-1',
+        toAccountId: 'bond-1',
+        bondType: 'fixed5',
+        bondRate: 0.85,
+        bondMaturityDate: '2031-04-02',
+        createdAt: 1,
+      },
+      {
+        id: 'bd2',
+        date: '2026-04-20',
+        kind: 'transfer',
+        amount: 30000,
+        accountId: 'bond-1',
+        toAccountId: 'bank-1',
+        createdAt: 2,
+      },
+    ];
+    expect(accountPeriodSummary(bond, txs)).toEqual({ inflow: 100000, outflow: 30000, net: 70000, points: 0 });
+    const running = accountRunningBalances(bond, txs);
+    expect(running.get('bd1')).toBe(110000);
+    expect(running.get('bd2')).toBe(80000);
+    expect(running.get('bd2')).toBe(accountBalance(bond, txs));
+
+    const data: AppData = { ...fixture(), accounts: [bank, bond], transactions: txs };
+    expect(filterHistory(data, { ...baseFilter, scope: 'all', query: '固定5年' }).map((t) => t.id)).toEqual(['bd1']);
+    expect(filterHistory(data, { ...baseFilter, scope: 'all', query: '0.85' }).map((t) => t.id)).toEqual(['bd1']);
+    expect(filterHistory(data, { ...baseFilter, scope: 'all', query: '2031-04-02' }).map((t) => t.id)).toEqual(['bd1']);
+  });
 });

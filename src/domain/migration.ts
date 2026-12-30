@@ -42,7 +42,7 @@ export interface AccountBalanceCheck {
 export interface DataVerificationSummary {
   counts: TableCounts;
   totals: TxTotals;
-  effective: { money: number; unpaid: number; net: number };
+  effective: { money: number; bond: number; unpaid: number; net: number };
   accountBalances: AccountBalanceCheck[];
   brokenRefundRefs: number;
   brokenSettledRefs: number;
@@ -219,6 +219,9 @@ export function compareVerificationSummaries(
   }
   if (expected.effective.money !== actual.effective.money) {
     diffs.push({ label: '残高の合計', expected: expected.effective.money, actual: actual.effective.money });
+  }
+  if (expected.effective.bond !== actual.effective.bond) {
+    diffs.push({ label: '国債元本の合計', expected: expected.effective.bond, actual: actual.effective.bond });
   }
   if (expected.effective.unpaid !== actual.effective.unpaid) {
     diffs.push({ label: 'カード未払い合計', expected: expected.effective.unpaid, actual: actual.effective.unpaid });

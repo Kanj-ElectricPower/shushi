@@ -158,7 +158,7 @@ service cloud.firestore {
         && data.id == accountId
         && isNonEmptyString(data.id, 128)
         && isNonEmptyString(data.name, 100)
-        && data.type in ['bank', 'ic', 'qr', 'card', 'nisa', 'cash']
+        && data.type in ['bank', 'ic', 'qr', 'card', 'nisa', 'bond', 'cash']
         && data.openingBalance is number
         && data.order is number
         && isOptionalBool(data, 'archived')
@@ -181,7 +181,8 @@ service cloud.firestore {
           'id', 'date', 'kind', 'amount', 'accountId', 'toAccountId', 'points',
           'categoryId', 'tagId', 'incomeSourceId', 'gross', 'withholding',
           'beforeStart', 'useDate', 'refundOf', 'reimbursable', 'settledByTxId',
-          'recurringId', 'recurringDate', 'tradeDate', 'settleDate', 'memo',
+          'recurringId', 'recurringDate', 'tradeDate', 'settleDate',
+          'bondType', 'bondRate', 'bondMaturityDate', 'memo',
           'createdAt', '_updatedAt', '_updatedBy'
         ])
         && data.id == txId
@@ -208,6 +209,9 @@ service cloud.firestore {
         && isOptionalYmd(data, 'recurringDate')
         && isOptionalYmd(data, 'tradeDate')
         && isOptionalYmd(data, 'settleDate')
+        && (!('bondType' in data) || data.bondType in ['fixed3', 'fixed5', 'var10', 'other'])
+        && (!('bondRate' in data) || (data.bondRate is number && data.bondRate >= 0 && data.bondRate <= 100))
+        && isOptionalYmd(data, 'bondMaturityDate')
         && isOptionalString(data, 'memo', 500)
         && hasValidSyncMeta(data);
     }
